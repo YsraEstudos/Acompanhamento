@@ -1,6 +1,7 @@
-import { normalizeSpaces } from './text';
+import { normalizeSpaces, splitTrailingChars } from './text';
 
 const INLINE_PASSTHROUGH_TAGS = new Set(['B', 'STRONG', 'I', 'EM', 'U', 'BR', 'SPAN']);
+const DISCARDED_SUBTREE_TAGS = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'OBJECT', 'IFRAME', 'EMBED']);
 const PLAIN_URL_PATTERN = /https?:\/\/[^\s<>()"']+/gi;
 const SNAPSHOT_PASSTHROUGH_TAGS = new Set([
   'ARTICLE',
@@ -42,12 +43,6 @@ interface SanitizeOptions {
   passthroughTags: ReadonlySet<string>;
 }
 
-export function escapeHtml(value: string | null | undefined): string {
-  const div = document.createElement('div');
-  div.textContent = value ?? '';
-  return div.innerHTML;
-}
-
 function resolveSafeLinkUrl(href: string, baseUrl: string): URL | null {
   try {
     const base = new URL(baseUrl, window.location.href);
@@ -80,8 +75,7 @@ function sanitizeTextNode(text: string, baseUrl: string): Node {
       fragment.appendChild(document.createTextNode(text.slice(cursor, index)));
     }
 
-    const trailingPunctuation = rawUrl.match(/[.,;:!?]+$/)?.[0] || '';
-    const urlText = trailingPunctuation ? rawUrl.slice(0, -trailingPunctuation.length) : rawUrl;
+    const [urlText, trailingPunctuation] = splitTrailingChars(rawUrl, '.,;:!?');
     const url = resolveSafeLinkUrl(urlText, baseUrl);
     fragment.appendChild(url ? buildAnchor(url, urlText) : document.createTextNode(urlText));
     if (trailingPunctuation) fragment.appendChild(document.createTextNode(trailingPunctuation));
@@ -95,6 +89,12 @@ function sanitizeTextNode(text: string, baseUrl: string): Node {
   return fragment.childNodes.length === 1 ? fragment.firstChild as Node : fragment;
 }
 
+export function renderInlineText(value: string | null | undefined, baseUrl: string = window.location.href): DocumentFragment {
+  const fragment = document.createDocumentFragment();
+  fragment.appendChild(sanitizeTextNode(value ?? '', baseUrl));
+  return fragment;
+}
+
 function sanitizeNode(node: Node, baseUrl: string, options: SanitizeOptions): Node | null {
   if (node.nodeType === Node.TEXT_NODE) {
     return sanitizeTextNode(node.textContent ?? '', baseUrl);
@@ -105,6 +105,7 @@ function sanitizeNode(node: Node, baseUrl: string, options: SanitizeOptions): No
   }
 
   const tag = node.tagName.toUpperCase();
+  if (DISCARDED_SUBTREE_TAGS.has(tag)) return null;
 
   if (tag === 'A') {
     const text = normalizeSpaces(node.textContent || '');
@@ -163,12 +164,13 @@ export function sanitizeInlineHtml(value: string | null | undefined, baseUrl: st
   return container.innerHTML;
 }
 
-export function sanitizeSnapshotHtml(value: string | null | undefined, baseUrl: string = window.location.href): string {
+// Returns the sanitized nodes, so callers can work on them without serializing and parsing again.
+export function sanitizeSnapshotElement(value: string | null | undefined, baseUrl: string = window.location.href): HTMLDivElement {
+  const container = document.createElement('div');
   const input = String(value ?? '').trim();
-  if (!input) return '';
+  if (!input) return container;
 
   const doc = new DOMParser().parseFromString(input, 'text/html');
-  const container = document.createElement('div');
   const root = doc.body ?? doc.documentElement;
 
   for (const child of root.childNodes) {
@@ -178,7 +180,9 @@ export function sanitizeSnapshotHtml(value: string | null | undefined, baseUrl: 
     if (sanitized) container.appendChild(sanitized);
   }
 
-  return container.innerHTML;
+  return container;
 }
 
-
+export function sanitizeSnapshotHtml(value: string | null | undefined, baseUrl: string = window.location.href): string {
+  return sanitizeSnapshotElement(value, baseUrl).innerHTML;
+}

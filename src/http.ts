@@ -1,6 +1,6 @@
 import {
   createUnknownHttpError,
-  getHttpErrorName,
+  isAbortError,
   HTTP_ERROR_CODES,
   HttpRequestError
 } from './http-errors';
@@ -8,7 +8,7 @@ import {
 const HTTP_TIMEOUT_MS = 30000;
 
 function extractCharsetContentType(contentType: string = ''): string {
-  const match = String(contentType || '').match(/charset\s*=\s*["']?([^;"'\s]+)/i);
+  const match = contentType.match(/charset\s*=\s*["']?([^;"'\s]+)/i);
   return match?.[1] ? match[1].trim().toLowerCase() : '';
 }
 
@@ -28,16 +28,26 @@ function extractCharsetMeta(bytes: Uint8Array): string {
 }
 
 function normalizeCharsetLabel(charset: string = ''): string {
-  const value = String(charset || '').toLowerCase();
+  const value = charset.toLowerCase();
   if (!value) return '';
   if (value === 'latin1') return 'iso-8859-1';
   if (value === 'cp1252' || value === 'windows1252') return 'windows-1252';
   return value;
 }
 
+function isSupportedCharset(charset: string): boolean {
+  try {
+    return Boolean(new TextDecoder(charset));
+  } catch {
+    return false;
+  }
+}
+
 function decodedTextScore(value: string = ''): number {
   const invalid = (value.match(/\uFFFD/g) || []).length;
-  const mojibake = (value.match(/Ã.|Â.|â€|â€œ|â€/g) || []).length;
+  // Mojibake is a UTF-8 sequence read as cp1252: a lead letter followed by a continuation-range character.
+  // Matching only that shape keeps valid uppercase words such as "SÃO" from counting as errors.
+  const mojibake = (value.match(/Ã[\u0080-¿]|Â[\u0080-¿]|â€/g) || []).length;
   return (invalid * 10) + mojibake;
 }
 
@@ -53,19 +63,33 @@ function decodeWithCharset(bytes: Uint8Array, charset: string): { text: string; 
   }
 }
 
+function decodeStrictUtf8(bytes: Uint8Array): string | null {
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  } catch {
+    return null;
+  }
+}
+
 export function decodeHttpText(buffer: ArrayBuffer, contentType: string = ''): string {
   const bytes = new Uint8Array(buffer);
   const headerCharset = normalizeCharsetLabel(extractCharsetContentType(contentType));
   const metaCharset = normalizeCharsetLabel(extractCharsetMeta(bytes));
+  // Unknown labels are dropped so they cannot take the place of a working fallback.
   const candidates = Array.from(new Set([
     headerCharset,
     metaCharset,
     'utf-8',
     'windows-1252',
     'iso-8859-1'
-  ].filter(Boolean)));
+  ].filter((charset) => charset && isSupportedCharset(charset))));
 
   const [primaryCharset = 'utf-8', ...fallbacks] = candidates;
+  // Valid UTF-8 is the common case, so one strict pass settles it without scoring the fallbacks.
+  if (primaryCharset === 'utf-8') {
+    const strict = decodeStrictUtf8(bytes);
+    if (strict !== null) return strict;
+  }
   const primary = decodeWithCharset(bytes, primaryCharset);
   if (!primary) {
     return new TextDecoder('utf-8', { fatal: false }).decode(bytes);
@@ -105,32 +129,6 @@ export interface KlassmattErrorInfo {
   errorId: string | null;
 }
 
-interface TampermonkeyResponse {
-  status: number;
-  response: ArrayBuffer;
-  responseHeaders?: string;
-  finalUrl?: string;
-}
-
-interface TampermonkeyRequestDetails {
-  method: 'GET';
-  url: string;
-  responseType: 'arraybuffer';
-  timeout: number;
-  onload: (response: TampermonkeyResponse) => void;
-  onerror: () => void;
-  ontimeout: () => void;
-  onabort: () => void;
-}
-
-interface TampermonkeyRequestHandle {
-  abort: () => void;
-}
-
-declare const GM_xmlhttpRequest:
-  | ((details: TampermonkeyRequestDetails) => TampermonkeyRequestHandle)
-  | undefined;
-
 export function detectKlassmattErrorPage(doc: Document): KlassmattErrorInfo {
   const formAction = doc.querySelector('form')?.getAttribute('action') || '';
   if (/Erro\.aspx/i.test(formAction)) {
@@ -139,7 +137,7 @@ export function detectKlassmattErrorPage(doc: Document): KlassmattErrorInfo {
     const idMatch = descriptionText?.match(/\bID:\s*(\S+)/i);
     return {
       isError: true,
-      errorMessage: descriptionText ? descriptionText.slice(0, 500) : 'Pagina de erro do Klassmatt.',
+      errorMessage: descriptionText ? descriptionText.slice(0, 500) : 'Página de erro do Klassmatt.',
       errorId: idMatch?.[1] || null
     };
   }
@@ -159,10 +157,6 @@ export function detectKlassmattErrorPage(doc: Document): KlassmattErrorInfo {
   return { isError: false, errorMessage: null, errorId: null };
 }
 
-function isAbortError(error: unknown): boolean {
-  return getHttpErrorName(error) === 'AbortError';
-}
-
 function isHtmlContentType(contentType: string): boolean {
   if (!contentType) return true;
   return /text\/html|application\/xhtml/i.test(contentType);
@@ -178,7 +172,7 @@ interface FetchTransportResult {
   wasRedirected: boolean;
 }
 
-function getAbortError(): HttpRequestError {
+function createAbortError(): HttpRequestError {
   return new HttpRequestError(
     HTTP_ERROR_CODES.ABORTED,
     'The operation was aborted.',
@@ -186,18 +180,18 @@ function getAbortError(): HttpRequestError {
   );
 }
 
-function getTimeoutError(): HttpRequestError {
+function createTimeoutError(): HttpRequestError {
   return new HttpRequestError(
     HTTP_ERROR_CODES.TIMEOUT,
-    'Timeout ao carregar o historico.',
+    'Timeout ao carregar o histórico.',
     { name: 'TimeoutError' }
   );
 }
 
-function getNetworkError(cause?: unknown): HttpRequestError {
+function createNetworkError(cause?: unknown): HttpRequestError {
   return new HttpRequestError(
     HTTP_ERROR_CODES.NETWORK,
-    'Falha de conexao com o servidor.',
+    'Falha de conexão com o servidor.',
     { cause }
   );
 }
@@ -219,17 +213,16 @@ function fetchWithTampermonkey(
   signal?: AbortSignal
 ): Promise<FetchTransportResult> {
   if (signal?.aborted) {
-    return Promise.reject(signal.reason ?? getAbortError());
+    return Promise.reject(signal.reason ?? createAbortError());
   }
 
   if (typeof GM_xmlhttpRequest !== 'function') {
-    return Promise.reject(getNetworkError());
+    return Promise.reject(createNetworkError());
   }
 
   return new Promise((resolve, reject) => {
     let settled = false;
-    let request: TampermonkeyRequestHandle | null = null;
-    let handleAbort = (): void => undefined;
+    let request: ReturnType<typeof GM_xmlhttpRequest> | null = null;
 
     const cleanup = (): void => {
       signal?.removeEventListener('abort', handleAbort);
@@ -242,11 +235,11 @@ function fetchWithTampermonkey(
       callback();
     };
 
-    handleAbort = (): void => {
+    function handleAbort(): void {
       if (settled) return;
       request?.abort();
-      settle(() => reject(signal?.reason ?? getAbortError()));
-    };
+      settle(() => reject(signal?.reason ?? createAbortError()));
+    }
 
     signal?.addEventListener('abort', handleAbort, { once: true });
 
@@ -273,14 +266,14 @@ function fetchWithTampermonkey(
             }
           });
         },
-        onerror: () => settle(() => reject(getNetworkError())),
-        ontimeout: () => settle(() => reject(getTimeoutError())),
-        onabort: () => settle(() => reject(getAbortError()))
+        onerror: () => settle(() => reject(createNetworkError())),
+        ontimeout: () => settle(() => reject(createTimeoutError())),
+        onabort: () => settle(() => reject(createAbortError()))
       });
 
       if (signal?.aborted) handleAbort();
     } catch (error) {
-      settle(() => reject(error instanceof TypeError ? getNetworkError(error) : error));
+      settle(() => reject(error instanceof TypeError ? createNetworkError(error) : error));
     }
   });
 }
@@ -305,13 +298,15 @@ async function fetchResponse(
     if (signal?.aborted) throw signal.reason;
     if (isAbortError(error)) throw error;
 
-    const pageOrigin = new URL(window.location.href).origin;
     if (!(error instanceof TypeError)) {
       throw error;
     }
 
+    // Only retry transport TypeError failures for the page origin. GM must not
+    // bypass origin restrictions or retry HTTP/parser errors.
+    const pageOrigin = new URL(window.location.href).origin;
     if (requestedUrl.origin !== pageOrigin) {
-      throw getNetworkError(error);
+      throw createNetworkError(error);
     }
 
     return fetchWithTampermonkey(requestedUrl, signal);
@@ -367,7 +362,7 @@ async function readHtml(
     };
   } catch (error) {
     if (isAbortError(error)) throw error;
-    if (error instanceof TypeError) throw getNetworkError(error);
+    if (error instanceof TypeError) throw createNetworkError(error);
     throw error instanceof Error ? error : createUnknownHttpError(error);
   }
 }
@@ -376,7 +371,7 @@ export async function fetchHtml(
   url: string,
   signal?: AbortSignal
 ): Promise<FetchHtmlResult> {
-  if (signal?.aborted) throw getAbortError();
+  if (signal?.aborted) throw createAbortError();
   const requestedUrl = resolveAbsoluteUrl(url, window.location.href);
   const controller = new AbortController();
   let rejectDeadline!: (error: Error | DOMException) => void;
@@ -388,8 +383,8 @@ export async function fetchHtml(
     rejectDeadline(error);
     controller.abort(error);
   };
-  const handleAbort = (): void => cancel(getAbortError());
-  const timeout = window.setTimeout(() => cancel(getTimeoutError()), HTTP_TIMEOUT_MS);
+  const handleAbort = (): void => cancel(createAbortError());
+  const timeout = window.setTimeout(() => cancel(createTimeoutError()), HTTP_TIMEOUT_MS);
   signal?.addEventListener('abort', handleAbort, { once: true });
 
   try {

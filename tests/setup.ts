@@ -24,3 +24,9 @@ Object.defineProperty(globalThis, 'localStorage', {
   configurable: true,
   value: testStorage
 });
+
+// Tears down any userscript instance a test left running, so its observers and listeners do not outlive it.
+// Node-environment tests have no window, so there is nothing to tear down there.
+afterEach(() => {
+  if (typeof window !== 'undefined') window.dispatchEvent(new Event('pagehide'));
+});

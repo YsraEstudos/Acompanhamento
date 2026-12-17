@@ -2,6 +2,9 @@ import {
   extractHistoryIdentityFromUrl,
   type HistoryIdentity
 } from './history-identity';
+import { getSearchParamInsensitive } from './url-params';
+import { isHiddenElement } from './dom';
+import { PAGE_SELECTORS } from './page-selectors';
 import { normalizeTextNoAccent, normalizeSpaces } from './text';
 
 export interface SinPageContext {
@@ -16,26 +19,11 @@ export interface SinPageContext {
   linkEl: HTMLAnchorElement | null;
 }
 
-export interface QuickSinPageContext {
-  itemId: string | null;
-  historyUrl: string | null;
-  historyIdentity: HistoryIdentity | null;
-  sinId: string | null;
-  summarySinId: string | null;
-  viewRoot: HTMLElement | null;
-  summaryEl: HTMLElement | null;
-  linkEl: HTMLAnchorElement | null;
-}
+export type QuickSinPageContext = Omit<SinPageContext, 'isStable'>;
 
 function isElementVisible(element: Element | null): boolean {
   if (!(element instanceof HTMLElement)) return false;
-  if (element.hidden) return false;
-
-  const style = (element.getAttribute('style') || '').toLowerCase();
-  if (/\bdisplay\s*:\s*none\b/.test(style)) return false;
-  if (/\bvisibility\s*:\s*hidden\b/.test(style)) return false;
-
-  return true;
+  return !isHiddenElement(element);
 }
 
 function getCandidateScore(element: HTMLElement, extras: { hasLink?: boolean; hasSummaryLabel?: boolean } = {}): number {
@@ -47,30 +35,20 @@ function getCandidateScore(element: HTMLElement, extras: { hasLink?: boolean; ha
   return score;
 }
 
+// A strictly greater score replaces the best candidate, so ties keep the first one in document order.
 function pickBestElement<T extends HTMLElement>(candidates: T[], scorer: (element: T) => number): T | null {
   let best: T | null = null;
   let bestScore = Number.NEGATIVE_INFINITY;
 
-  candidates.forEach((candidate, index) => {
-    const score = scorer(candidate) + (index / 1000);
-    if (score >= bestScore) {
+  for (const candidate of candidates) {
+    const score = scorer(candidate);
+    if (score > bestScore) {
       best = candidate;
       bestScore = score;
     }
-  });
-
-  return best;
-}
-
-function getSearchParamInsensitive(url: URL, name: string): string | null {
-  const expected = name.toLowerCase();
-  for (const [key, value] of url.searchParams.entries()) {
-    if (key.toLowerCase() !== expected) continue;
-    const normalized = normalizeSpaces(value);
-    return normalized || null;
   }
 
-  return null;
+  return best;
 }
 
 function withNativeSecurityToken(url: string | null): string | null {
@@ -85,7 +63,8 @@ function withNativeSecurityToken(url: string | null): string | null {
     const currentToken = getSearchParamInsensitive(currentUrl, 'k');
     if (!currentToken) return resolved.toString();
 
-    resolved.searchParams.set('k', currentToken);
+    // Appending keeps the native query's own encoding; re-serializing through URLSearchParams would rewrite it.
+    resolved.search = `${resolved.search}${resolved.search ? '&' : '?'}k=${encodeURIComponent(currentToken)}`;
     return resolved.toString();
   } catch {
     return absoluteUrl;
@@ -127,7 +106,8 @@ export function extractUrlFromJsFunction(href: string | null | undefined, functi
     }
   }
 
-  const genericOpen = raw.match(/open[\w]*\s*\(\s*['"]([^'"]+)['"]/i);
+  // Unknown popup helpers count only when they open an ASP.NET page; identity validation checks the rest.
+  const genericOpen = raw.match(/\bopen\w*\s*\(\s*['"]([^'"]*\.aspx[^'"]*)['"]/i);
   if (genericOpen?.[1]) return absolutizeUrl(genericOpen[1]);
 
   return null;
@@ -144,14 +124,21 @@ export function extractHistoryIdentityFromHref(href: string | null | undefined):
   return extractHistoryIdentityFromUrl(url);
 }
 
+// Accent folding is only needed for non-ASCII labels, so plain labels skip the normalization.
+function hasAcompanhamentoLabel(text: string): boolean {
+  const lowered = text.toLowerCase();
+  if (lowered.includes('acompanhamento')) return true;
+  return /[^\x00-\x7f]/.test(lowered) && normalizeTextNoAccent(lowered).includes('acompanhamento');
+}
+
 export function findHistoryLink(root: ParentNode): HTMLAnchorElement | null {
-  const directCandidates = Array.from(root.querySelectorAll<HTMLAnchorElement>('#hButAcompanhamentoSIN, #hlkObs'));
+  const directCandidates = Array.from(root.querySelectorAll<HTMLAnchorElement>(PAGE_SELECTORS.historyLinks));
   const direct = pickBestElement(directCandidates, (anchor) => getCandidateScore(anchor, { hasLink: true }));
   if (direct) return direct;
 
   const namedCandidates: HTMLAnchorElement[] = [];
   for (const anchor of root.querySelectorAll<HTMLAnchorElement>('a')) {
-    if (normalizeTextNoAccent(anchor.textContent).includes('acompanhamento')) {
+    if (hasAcompanhamentoLabel(anchor.textContent || '')) {
       namedCandidates.push(anchor);
     }
   }
@@ -160,7 +147,7 @@ export function findHistoryLink(root: ParentNode): HTMLAnchorElement | null {
 }
 
 function extractItemId(root: ParentNode): string | null {
-  const candidates = Array.from(root.querySelectorAll<HTMLInputElement>('#txtNumero, input[name$="txtNumero"]'));
+  const candidates = Array.from(root.querySelectorAll<HTMLInputElement>(PAGE_SELECTORS.item));
   const fromField = pickBestElement(candidates, (input) => getCandidateScore(input));
   return fromField?.value ? normalizeSpaces(fromField.value) : null;
 }
@@ -168,14 +155,13 @@ function extractItemId(root: ParentNode): string | null {
 function extractSinIdFromSummary(summaryEl: ParentNode | null): string | null {
   if (!summaryEl) return null;
 
-  const infoText = summaryEl.querySelector('#Label_infoSIN')?.textContent || '';
+  const infoText = summaryEl.querySelector(PAGE_SELECTORS.summaryLabel)?.textContent || '';
   const infoMatch = infoText.match(/\bSIN:\s*(\d+)/i);
   return infoMatch?.[1] ? infoMatch[1] : null;
 }
 
-function findPrimaryItemField(): HTMLInputElement | null {
-  const locationHints = getCurrentLocationHints();
-  const candidates = Array.from(document.querySelectorAll<HTMLInputElement>('#txtNumero, input[name$="txtNumero"]'));
+function findPrimaryItemField(locationHints: ReturnType<typeof getCurrentLocationHints>): HTMLInputElement | null {
+  const candidates = Array.from(document.querySelectorAll<HTMLInputElement>(PAGE_SELECTORS.item));
 
   return pickBestElement(candidates, (input) => {
     let score = getCandidateScore(input);
@@ -188,16 +174,17 @@ function findPrimaryItemField(): HTMLInputElement | null {
 
 function findBestViewRoot(): HTMLElement | null {
   const locationHints = getCurrentLocationHints();
-  const primaryItemField = findPrimaryItemField();
-  const candidates = Array.from(document.querySelectorAll<HTMLElement>('#UpdatePanel1 .kl-view, .kl-view'));
+  const primaryItemField = findPrimaryItemField(locationHints);
+  const candidates = Array.from(document.querySelectorAll<HTMLElement>(PAGE_SELECTORS.viewRoots));
 
-  return pickBestElement(candidates, (element) => getCandidateScore(element, {
-    hasLink: Boolean(element.querySelector('#hButAcompanhamentoSIN, #hlkObs')),
-    hasSummaryLabel: Boolean(element.querySelector('#Label_infoSIN'))
-  }) + (() => {
+  return pickBestElement(candidates, (element) => {
+    const score = getCandidateScore(element, {
+      hasLink: Boolean(element.querySelector(PAGE_SELECTORS.historyLinks)),
+      hasSummaryLabel: Boolean(element.querySelector(PAGE_SELECTORS.summaryLabel))
+    });
     let bonus = 0;
     const rootItemId = extractItemId(element);
-    const rootSummary = element.querySelector<HTMLElement>('#DV_Resumo_sin');
+    const rootSummary = element.querySelector<HTMLElement>(PAGE_SELECTORS.summary);
     const rootSummarySinId = extractSinIdFromSummary(rootSummary);
 
     if (primaryItemField && element.contains(primaryItemField)) bonus += 80;
@@ -206,71 +193,25 @@ function findBestViewRoot(): HTMLElement | null {
     if (locationHints.itemId && rootItemId && rootItemId === locationHints.itemId) bonus += 40;
     if (locationHints.sinId && rootSummarySinId && rootSummarySinId === locationHints.sinId) bonus += 25;
 
-    return bonus;
-  })());
+    return score + bonus;
+  });
 }
 
 function findBestSummary(scope: ParentNode): HTMLElement | null {
-  const candidates = Array.from(scope.querySelectorAll<HTMLElement>('#DV_Resumo_sin'));
+  const candidates = Array.from(scope.querySelectorAll<HTMLElement>(PAGE_SELECTORS.summary));
   return pickBestElement(candidates, (element) => getCandidateScore(element, {
     hasLink: Boolean(findHistoryLink(element)),
-    hasSummaryLabel: Boolean(element.querySelector('#Label_infoSIN'))
+    hasSummaryLabel: Boolean(element.querySelector(PAGE_SELECTORS.summaryLabel))
   }));
 }
 
-function findQuickViewRoot(): HTMLElement | null {
-  return findBestViewRoot();
-}
-
-function findQuickSummary(scope: ParentNode): HTMLElement | null {
-  return findBestSummary(scope);
-}
-
-function findDirectHistoryLink(root: ParentNode): HTMLAnchorElement | null {
-  return findHistoryLink(root);
-}
-
-export function resolvePageContext(): SinPageContext {
+function readPageContext(): QuickSinPageContext {
   const viewRoot = findBestViewRoot();
   const scope = viewRoot ?? document;
   const summaryEl = findBestSummary(scope);
   const linkEl = summaryEl
     ? (findHistoryLink(summaryEl) || findHistoryLink(scope))
     : findHistoryLink(scope);
-  const itemId = extractItemId(scope);
-
-  const historyIdentity = linkEl ? extractHistoryIdentityFromHref(linkEl.getAttribute('href')) : null;
-  const directUrl = historyIdentity?.absoluteUrl || null;
-  const sinIdFromLink = historyIdentity?.id || null;
-  const sinIdFromSummary = extractSinIdFromSummary(summaryEl);
-
-  const sinId = sinIdFromLink || sinIdFromSummary || null;
-  const hasTrustedLink = Boolean(linkEl && historyIdentity?.absoluteUrl && historyIdentity?.id);
-  const hasReliableSin = Boolean(sinIdFromLink || sinIdFromSummary);
-  const isConsistent = !sinIdFromLink || !sinIdFromSummary || sinIdFromLink === sinIdFromSummary;
-  const isStable = Boolean(viewRoot && summaryEl && hasTrustedLink && hasReliableSin && isConsistent);
-  const historyUrl = isStable ? directUrl : null;
-
-  return {
-    itemId,
-    historyUrl,
-    historyIdentity,
-    sinId,
-    summarySinId: sinIdFromSummary,
-    isStable,
-    viewRoot,
-    summaryEl,
-    linkEl
-  };
-}
-
-export function resolveQuickPageContext(): QuickSinPageContext {
-  const viewRoot = findQuickViewRoot();
-  const scope = viewRoot ?? document;
-  const summaryEl = findQuickSummary(scope);
-  const linkEl = summaryEl
-    ? (findDirectHistoryLink(summaryEl) || findDirectHistoryLink(scope))
-    : findDirectHistoryLink(scope);
   const itemId = extractItemId(scope);
   const summarySinId = extractSinIdFromSummary(summaryEl);
   const historyIdentity = linkEl ? extractHistoryIdentityFromHref(linkEl.getAttribute('href')) : null;
@@ -287,21 +228,21 @@ export function resolveQuickPageContext(): QuickSinPageContext {
   };
 }
 
-export function resolveHistoryIdentityFromHtml(html: string): HistoryIdentity | null {
-  try {
-    const doc = new DOMParser().parseFromString(html, 'text/html');
-    const viewRoot = pickBestElement(Array.from(doc.querySelectorAll<HTMLElement>('#UpdatePanel1 .kl-view, .kl-view')), (element) => getCandidateScore(element, {
-      hasLink: Boolean(element.querySelector('#hButAcompanhamentoSIN, #hlkObs')),
-      hasSummaryLabel: Boolean(element.querySelector('#Label_infoSIN'))
-    }));
-    const scope = viewRoot ?? doc;
-    const summaryEl = findBestSummary(scope);
-    const linkEl = summaryEl 
-      ? (findHistoryLink(summaryEl) || findHistoryLink(scope))
-      : findHistoryLink(scope);
-    
-    return linkEl ? extractHistoryIdentityFromHref(linkEl.getAttribute('href')) : null;
-  } catch {
-    return null;
-  }
+
+export function resolveQuickPageContext(): QuickSinPageContext {
+  return readPageContext();
+}
+
+// Derives the stability flags from an existing read, so callers do not scan the page again.
+export function toSinPageContext(context: QuickSinPageContext): SinPageContext {
+  const { viewRoot, summaryEl, linkEl, historyIdentity, summarySinId } = context;
+  const sinIdFromLink = historyIdentity?.id || null;
+  const hasTrustedLink = Boolean(linkEl && historyIdentity?.absoluteUrl && sinIdFromLink);
+  const isConsistent = !sinIdFromLink || !summarySinId || sinIdFromLink === summarySinId;
+  const isStable = Boolean(viewRoot && summaryEl && hasTrustedLink && isConsistent);
+  return { ...context, isStable, historyUrl: isStable ? context.historyUrl : null };
+}
+
+export function resolvePageContext(): SinPageContext {
+  return toSinPageContext(readPageContext());
 }

@@ -8,20 +8,54 @@ import { validateReleaseArtifacts } from './release-artifacts.mjs';
 const ALIASES = ['sin-inline.user.js', 'sin-inline.meta.js', 'latest.json'];
 const RELEASE_FILES = ['sin-inline.user.js', 'SHA256SUMS.txt'];
 const LOCK_NAME = '.release-preparation.lock';
+const LOCK_OWNER_FILE = 'owner.json';
+// No real preparation runs anywhere near this long, so an older lock was left behind by a crash.
+const LOCK_STALE_MS = 10 * 60 * 1000;
+
+function isProcessAlive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return error.code === 'EPERM';
+  }
+}
+
+// A lock is stale when its owner has exited or it is older than any real run. A lock without owner
+// metadata may belong to a run that is still starting, so it is treated as active.
+async function isStaleLock(io, lockPath) {
+  let owner;
+  try {
+    owner = JSON.parse((await io.readFile(path.join(lockPath, LOCK_OWNER_FILE))).toString('utf8'));
+  } catch {
+    return false;
+  }
+  if (Number.isInteger(owner.pid) && !isProcessAlive(owner.pid)) return true;
+  return typeof owner.createdAt === 'number' && Date.now() - owner.createdAt > LOCK_STALE_MS;
+}
 
 async function acquireLock(io, lockPath) {
   try {
     await io.mkdir(lockPath);
   } catch (error) {
-    if (error.code === 'EEXIST') {
+    if (error.code !== 'EEXIST') throw error;
+    if (!(await isStaleLock(io, lockPath))) {
       throw new Error(`release preparation already in progress: ${lockPath}`, { cause: error });
     }
+    await io.rm(lockPath, { recursive: true, force: true });
+    await io.mkdir(lockPath);
+  }
+
+  try {
+    await io.writeFile(path.join(lockPath, LOCK_OWNER_FILE), JSON.stringify({ pid: process.pid, createdAt: Date.now() }));
+  } catch (error) {
+    await io.rm(lockPath, { recursive: true, force: true }).catch(() => {});
     throw error;
   }
 }
 
 async function releaseLock(io, lockPath) {
-  await io.rmdir(lockPath);
+  await io.rm(lockPath, { recursive: true, force: true });
 }
 
 async function exists(io, target) {
@@ -53,8 +87,7 @@ async function inspectExistingRelease(io, releaseDir, sourceFiles) {
   const info = await io.lstat(releaseDir);
   if (!info.isDirectory()) throw new Error(`existing release path is not a directory: ${releaseDir}`);
 
-  const entries = await io.readdir(releaseDir);
-  const names = entries.map((entry) => typeof entry === 'string' ? entry : entry.name);
+  const names = await io.readdir(releaseDir);
   const unexpected = names.filter((name) => !RELEASE_FILES.includes(name));
   if (unexpected.length > 0) throw new Error(`existing release is divergent: unexpected files ${unexpected.join(', ')}`);
 
@@ -114,8 +147,8 @@ async function installAlias(io, stageDir, projectDir, name, aliasesInstalled, ba
   aliasesInstalled.push(target);
 }
 
-export async function prepareRelease({ projectDir, fileSystem = fs, fs: injectedFileSystem }) {
-  const io = injectedFileSystem ?? fileSystem;
+export async function prepareRelease({ projectDir, fileSystem = fs }) {
+  const io = fileSystem;
   const lockPath = path.join(projectDir, LOCK_NAME);
   await acquireLock(io, lockPath);
   try {

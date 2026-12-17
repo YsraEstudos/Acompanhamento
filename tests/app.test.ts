@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { SinSidebarApp } from '../src/app';
-import { loadSettings, SETTINGS_KEY, type SinPanelSettings } from '../src/state';
+import { loadSettings, SETTINGS_KEY, SETTINGS_CHANGED_EVENT, type SinPanelSettings } from '../src/state';
 
 const fixturesDir = path.resolve(process.cwd(), 'tests', 'fixtures');
 function readFixture(name: string): string {
@@ -80,12 +80,6 @@ function buildHistoryResponse(body: string): Response {
     status: 200,
     headers: { 'content-type': 'text/html; charset=utf-8' }
   });
-}
-
-function buildAbortError(): Error {
-  const error = new Error('Aborted');
-  error.name = 'AbortError';
-  return error;
 }
 
 function dispatchSettingsStorageEvent(previousValue: string | null, nextValue: string): void {
@@ -180,6 +174,40 @@ async function clickInlineToggle(): Promise<void> {
 }
 
 describe('SinSidebarApp', () => {
+  it.each(['hydrate', 'storage', 'custom'] as const)('resets a local override across successive global changes via %s', async (source) => {
+    setSettings({ alwaysOpen: false, timelineMode: 'all' });
+    const fetchMock = vi.fn(async () => buildHistoryResponse(readFixture('hist-strict.html')));
+    vi.stubGlobal('fetch', fetchMock);
+    const app = await initApp({ hookAspNet: false });
+    try {
+      await clickInlineToggle();
+      for (const alwaysOpen of [true, false]) {
+        const previous = localStorage.getItem(SETTINGS_KEY);
+        setSettings({ alwaysOpen, timelineMode: 'all' });
+        if (source === 'storage') dispatchSettingsStorageEvent(previous, localStorage.getItem(SETTINGS_KEY)!);
+        else if (source === 'custom') window.dispatchEvent(new Event(SETTINGS_CHANGED_EVENT));
+        else await app.hydrate();
+        await flush();
+        expect(document.querySelector<HTMLButtonElement>('.km-sin-toggle')?.textContent)
+          .toBe(alwaysOpen ? 'Ocultar painel' : 'Mostrar painel');
+      }
+      expect(fetchMock.mock.calls.length).toBeLessThanOrEqual(2);
+    } finally { app.destroy(); }
+  });
+
+  it('preserves a local open override when only the timeline mode is reread', async () => {
+    setSettings({ alwaysOpen: false, timelineMode: 'all' });
+    vi.stubGlobal('fetch', vi.fn(async () => buildHistoryResponse(readFixture('hist-strict.html'))));
+    const app = await initApp({ hookAspNet: false });
+    try {
+      await clickInlineToggle();
+      setSettings({ alwaysOpen: false, timelineMode: 'yellow-only' });
+      await app.hydrate();
+      expect(document.querySelector<HTMLButtonElement>('.km-sin-toggle')?.textContent).toBe('Ocultar painel');
+      expect(document.querySelectorAll('.km-sin-item')).toHaveLength(1);
+    } finally { app.destroy(); }
+  });
+
   beforeEach(() => {
     localStorage.clear();
     document.body.innerHTML = readFixture('item.html');
@@ -417,6 +445,32 @@ describe('SinSidebarApp', () => {
     expect(document.querySelector('.km-sin-layout')).toBeNull();
     expect(document.querySelector<HTMLButtonElement>('.km-sin-toggle')?.textContent).toBe('Mostrar painel');
     app.destroy();
+  });
+
+  it('reuses the cache during a burst of same-context ASP.NET postbacks', async () => {
+    vi.useFakeTimers();
+    let endRequest: (() => void) | undefined;
+    (globalThis as any).Sys = { WebForms: { PageRequestManager: { getInstance: () => ({
+      add_endRequest: (handler: () => void) => { endRequest = handler; }, remove_endRequest: vi.fn()
+    }) } } };
+    setSettings({ alwaysOpen: true, timelineMode: 'all' });
+    const fetch = vi.fn(async () => buildHistoryResponse(readFixture('hist-strict.html')));
+    vi.stubGlobal('fetch', fetch);
+    const app = new SinSidebarApp();
+    try {
+      app.init();
+      await vi.advanceTimersByTimeAsync(500);
+      for (let i = 0; i < 4; i++) { endRequest!(); await vi.advanceTimersByTimeAsync(100); }
+      expect(fetch).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(5100);
+      endRequest!();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(fetch).toHaveBeenCalledTimes(2);
+      document.querySelector<HTMLButtonElement>('.km-sin-toggle')!.click();
+      document.querySelector<HTMLButtonElement>('.km-sin-toggle')!.click();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(fetch).toHaveBeenCalledTimes(3);
+    } finally { app.destroy(); }
   });
 
   it('refreshes the open panel after ASP.NET endRequest', async () => {
@@ -695,10 +749,45 @@ describe('SinSidebarApp', () => {
 
     const iframe = document.querySelector<HTMLIFrameElement>('.km-sin-frame');
     expect(iframe).not.toBeNull();
-    expect(iframe?.srcdoc).toContain('Nenhum snapshot seguro estava disponivel para este historico.');
-    expect(iframe?.srcdoc).toContain('Abrir historico nativo em nova aba');
+    expect(iframe?.srcdoc).toContain('Nenhum snapshot seguro estava disponível para este histórico.');
+    expect(iframe?.srcdoc).toContain('Abrir histórico nativo em nova aba');
     expect(iframe?.srcdoc).not.toContain('<script');
     app.destroy();
+  });
+
+  it('keeps the downloaded blocked snapshot available to the header button', async () => {
+    setSettings({ alwaysOpen: true, timelineMode: 'all' });
+    vi.stubGlobal('fetch', vi.fn(async () => buildHistoryResponse(
+      wrapHistoryHtml('<p>BLOCKED_SNAPSHOT</p>', 'source=SIN&Id=999999&SomenteLeitura=1')
+    )));
+    const app = await initApp({ hookAspNet: false });
+    try {
+      document.querySelector<HTMLButtonElement>('[data-role="inline"]')!.click();
+      expect(document.querySelector<HTMLIFrameElement>('iframe')?.srcdoc).toContain('BLOCKED_SNAPSHOT');
+    } finally { app.destroy(); }
+  });
+
+  it('never shows the previous SIN snapshot while another context is loading', async () => {
+    setSettings({ alwaysOpen: true, timelineMode: 'all' });
+    let nextResponse: ((response: Response) => void) | undefined;
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(buildHistoryResponse(readFixture('hist-strict.html')))
+      .mockImplementationOnce(() => new Promise<Response>((resolve) => { nextResponse = resolve; }));
+    vi.stubGlobal('fetch', fetchMock);
+    const app = await initApp({ hookAspNet: false });
+    try {
+      document.querySelector('#Label_infoSIN')!.textContent = 'SIN: 209356';
+      document.querySelector('#hlkObs')!.setAttribute('href',
+        "javascript:OpenWindowsWHR('Historico.aspx?source=SIN&Id=209356&SomenteLeitura=1',680,500,1)");
+      const loading = app.hydrate(true);
+      await flush();
+      const button = document.querySelector<HTMLButtonElement>('[data-role="inline"]')!;
+      expect(button.disabled).toBe(true);
+      button.click();
+      expect(document.querySelector('iframe')).toBeNull();
+      nextResponse!(buildHistoryResponse(wrapHistoryHtml('<p>New layout</p>', 'source=SIN&Id=209356&SomenteLeitura=1')));
+      await loading;
+    } finally { app.destroy(); }
   });
 
   it('renders the inline iframe fallback without fetching again', async () => {
@@ -719,7 +808,7 @@ describe('SinSidebarApp', () => {
     expect(iframe?.referrerPolicy).toBe('no-referrer');
     expect(iframe?.getAttribute('data-darkreader-ignore')).toBe('');
     expect(iframe?.srcdoc).toContain('meta name="darkreader-lock"');
-    expect(iframe?.srcdoc).toContain('Visualizacao segura em modo somente leitura');
+    expect(iframe?.srcdoc).toContain('Visualização segura em modo somente leitura');
     expect(iframe?.srcdoc).not.toContain('<base ');
     expect(iframe?.srcdoc).not.toContain('<script');
     app.destroy();
@@ -788,7 +877,7 @@ describe('SinSidebarApp', () => {
     app.destroy();
   });
 
-  it('does not fetch or render cross-origin Historico links', async () => {
+  it('does not fetch or render cross-origin Histórico links', async () => {
     setSettings({ alwaysOpen: true, timelineMode: 'all' });
     const fetchMock = vi.fn(async () => buildHistoryResponse(readFixture('hist-strict.html')));
     vi.stubGlobal('fetch', fetchMock);
@@ -832,7 +921,7 @@ describe('SinSidebarApp', () => {
     const app = await initApp({ hookAspNet: false });
 
     expect(document.querySelectorAll('.km-sin-item')).toHaveLength(0);
-    expect(document.querySelector('.km-sin-state')?.textContent).toContain('bloqueado por seguranca');
+    expect(document.querySelector('.km-sin-state')?.textContent).toContain('bloqueado por segurança');
     expect(document.querySelector<HTMLButtonElement>('[data-act="load-fallback"]')).not.toBeNull();
     app.destroy();
   });
@@ -891,7 +980,8 @@ describe('SinSidebarApp', () => {
     const app = await initApp({ hookAspNet: false });
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(document.querySelector('.km-sin-state')?.textContent).toContain('Formato nao reconhecido');
+    expect(document.querySelector('.km-sin-state')?.textContent).toContain('Falha de conexão com o servidor.');
+    expect(document.querySelector('[data-act="load-fallback"]')).not.toBeNull();
     app.destroy();
   });
 
@@ -903,7 +993,7 @@ describe('SinSidebarApp', () => {
     const app = await initApp({ hookAspNet: false });
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(document.querySelector('.km-sin-state')?.textContent).toContain('Sessao expirada');
+    expect(document.querySelector('.km-sin-state')?.textContent).toContain('Sessão expirada');
     expect(document.querySelector('.km-sin-empty')?.textContent).toMatch(/F5|feche e abra/i);
     app.destroy();
   });
@@ -1014,8 +1104,8 @@ describe('SinSidebarApp', () => {
     const app = await initApp({ hookAspNet: false });
 
     expect(document.querySelectorAll('.km-sin-item')).toHaveLength(0);
-    expect(document.querySelector('[data-act="load-fallback"]')?.textContent || '').toContain('Carregar visualizacao segura');
-    expect(document.querySelector('.km-sin-banner')?.textContent || '').toContain('nao confirmou o item 300892');
+    expect(document.querySelector('[data-act="load-fallback"]')?.textContent || '').toContain('Carregar visualização segura');
+    expect(document.querySelector('.km-sin-banner')?.textContent || '').toContain('não confirmou o item 300892');
     app.destroy();
   });
 
@@ -1040,6 +1130,3 @@ describe('SinSidebarApp', () => {
     app.destroy();
   });
 });
-
-
-

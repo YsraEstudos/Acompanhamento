@@ -1,13 +1,13 @@
+import { isAbortError } from './http-errors';
 import { HistoryRepository, type SinHistoryResult } from './history-repository';
 import { PageLifecycle } from './page-lifecycle';
-import { extractHistoryIdentityFromUrl } from './history-identity';
+import { getSafeHistoryUrl } from './history-identity';
 import type { TimelineEvent } from './parse';
 import {
   getInlinePanelToggleLabel,
   loadSettings,
   saveSettings,
-  type SinPanelSettings,
-  type TimelineMode
+  type SinPanelSettings
 } from './state';
 import {
   ensureShell,
@@ -24,16 +24,14 @@ import {
 import {
   resolvePageContext,
   resolveQuickPageContext,
+  toSinPageContext,
   type QuickSinPageContext,
   type SinPageContext
 } from './url';
 
 export type { SinHistoryResult } from './history-repository';
 
-export type RefreshMode = 'manual' | 'semi-auto' | 'auto';
-
 interface AppOptions {
-  refreshMode?: RefreshMode;
   hookAspNet?: boolean;
 }
 
@@ -45,14 +43,7 @@ interface ParsedTimelineState {
 }
 
 const RENDER_BATCH_SIZE = 30;
-
-function isAbortError(error: unknown): boolean {
-  return (error instanceof Error || error instanceof DOMException) && error.name === 'AbortError';
-}
-
-function getSafeHistoryUrl(rawUrl: string | null | undefined): string | null {
-  return extractHistoryIdentityFromUrl(rawUrl)?.absoluteUrl || null;
-}
+const CONTEXT_CONFIRM_DELAY_MS = 140;
 
 export class SinSidebarApp {
   private readonly history = new HistoryRepository();
@@ -64,6 +55,7 @@ export class SinSidebarApp {
   private currentContext: SinPageContext | null = null;
   private latestParsed: ParsedTimelineState | null = null;
   private latestResult: SinHistoryResult | null = null;
+  private latestResultScope: string | null = null;
   private renderedCount = 0;
   private inlinePanelOverride: boolean | null = null;
   private panelOpen = this.settings.alwaysOpen;
@@ -102,23 +94,22 @@ export class SinSidebarApp {
   private readonly handleInlineRender = (): void => {
     const context = this.currentContext ?? resolvePageContext();
     const shell = this.currentShell;
+    if (!this.isLatestResultFor(context)) return;
     const safeHistoryUrl = getSafeHistoryUrl(context.historyUrl);
     if (shell && safeHistoryUrl) {
       this.history.abort();
-      setShellState(shell, 'Exibindo visualizacao segura do historico...', 'default');
-      renderIframeFallback(
-        shell,
-        safeHistoryUrl,
-        undefined,
-        this.latestResult?.inlineHtml,
-        this.latestResult?.inlineBaseUrl
-      );
+      setShellState(shell, 'Exibindo visualização segura do histórico...', 'default');
+      renderIframeFallback(shell, {
+        url: safeHistoryUrl,
+        rawHtml: this.latestResult?.inlineHtml,
+        baseUrl: this.latestResult?.inlineBaseUrl
+      });
       return;
     }
 
     if (shell) {
-      setShellState(shell, 'Historico bloqueado por origem inesperada.', 'warning');
-      renderEmpty(shell, 'O link do historico foi bloqueado por seguranca porque aponta para uma origem inesperada.');
+      setShellState(shell, 'Histórico bloqueado por origem inesperada.', 'warning');
+      renderEmpty(shell, 'O link do histórico foi bloqueado por segurança porque aponta para uma origem inesperada.');
     }
   };
 
@@ -139,7 +130,7 @@ export class SinSidebarApp {
     this.syncSettingsFromStorage();
     this.syncContextScope(quickContext);
     if (this.panelOpen) {
-      void this.hydrate(true);
+      void this.hydrate(false, quickContext);
       return;
     }
     this.syncClosedState(quickContext);
@@ -147,9 +138,10 @@ export class SinSidebarApp {
 
   constructor(options: AppOptions = {}) {
     this.lifecycle = new PageLifecycle({
-      hookAspNet: options.hookAspNet ?? true,
+      hookAspNet: options.hookAspNet,
       onContextChange: this.handleContextChange,
-      onSettingsChange: this.handleSettingsChange
+      onSettingsChange: this.handleSettingsChange,
+      isPanelMounted: () => this.currentShell?.layoutEl.isConnected === true
     });
   }
 
@@ -157,7 +149,7 @@ export class SinSidebarApp {
     injectStyles();
     this.lifecycle.start();
     if (this.panelOpen) {
-      void this.hydrate(true);
+      void this.hydrate();
       return;
     }
 
@@ -174,20 +166,12 @@ export class SinSidebarApp {
     this.history.abort();
     this.removeInlineToggle();
     this.clearParsedState();
+    this.hideCurrentSidebar(true);
   }
 
   applySettings(nextSettings: SinPanelSettings): void {
-    const alwaysOpenChanged = nextSettings.alwaysOpen !== this.settings.alwaysOpen;
-    const modeChanged = nextSettings.timelineMode !== this.settings.timelineMode;
-
+    const { alwaysOpenChanged, modeChanged, wasOpen } = this.updateSettingsState(nextSettings);
     if (!alwaysOpenChanged && !modeChanged) return;
-
-    const wasOpen = this.panelOpen;
-    this.settings = nextSettings;
-    if (alwaysOpenChanged) {
-      this.inlinePanelOverride = null;
-    }
-    this.syncPanelOpenState();
     this.syncInlineToggle(resolveQuickPageContext());
 
     if (!this.panelOpen) {
@@ -200,13 +184,8 @@ export class SinSidebarApp {
       return;
     }
 
-    if (!wasOpen) {
-      void this.hydrate(true);
-      return;
-    }
-
-    if (!this.currentShell) {
-      void this.hydrate(true);
+    if (!wasOpen || !this.currentShell) {
+      void this.hydrate();
       return;
     }
 
@@ -217,11 +196,13 @@ export class SinSidebarApp {
     }
   }
 
-  async hydrate(force = false): Promise<void> {
+  async hydrate(force = false, quickContext: QuickSinPageContext = resolveQuickPageContext()): Promise<void> {
     const serial = ++this.loadSerial;
+    this.clearParsedState();
+    this.currentContext = null;
+    if (this.currentShell) this.currentShell.inlineButton.disabled = true;
     this.syncSettingsFromStorage();
     this.pruneDisconnectedShell();
-    const quickContext = resolveQuickPageContext();
     this.syncContextScope(quickContext);
     this.syncInlineToggle(quickContext);
 
@@ -230,7 +211,7 @@ export class SinSidebarApp {
       return;
     }
 
-    const initialContext = resolvePageContext();
+    const initialContext = toSinPageContext(quickContext);
     const confirmedContext = await this.confirmTrustedContext(initialContext, serial);
     if (serial !== this.loadSerial || !this.panelOpen) return;
 
@@ -246,44 +227,33 @@ export class SinSidebarApp {
     this.syncModeButton(shell);
     this.setAsideVisible(shell, true);
 
-    if (!context.summaryEl) {
-      this.history.abort();
-      this.clearParsedState();
-      shell.inlineButton.disabled = true;
-      setShellMeta(shell, 'Aguardando area de resumo da SIN');
-      setShellState(shell, 'A tela ainda nao expôs o resumo da SIN nesta atualizacao.', 'warning');
-      renderEmpty(shell, 'Espere a pagina terminar de atualizar e, se precisar, feche e abra o painel quando o resumo reaparecer.');
-      return;
-    }
-
     const safeHistoryUrl = getSafeHistoryUrl(context.historyUrl);
-    shell.inlineButton.disabled = !Boolean(safeHistoryUrl);
-
-    if (!context.historyIdentity?.absoluteUrl) {
-      this.history.abort();
-      this.clearParsedState();
-      setShellMeta(
-        shell,
-        context.itemId
-          ? `Item ${context.itemId} • aguardando link nativo`
-          : 'Aguardando link nativo do acompanhamento'
-      );
-      setShellState(shell, 'Modo leve: sem link nativo confiavel.', 'warning');
-      renderEmpty(shell, 'O painel so busca o acompanhamento quando o link nativo estiver visivel nesta tela.');
+    if (!context.summaryEl) {
+      this.renderWaitingState(shell, {
+        meta: 'Aguardando área de resumo da SIN',
+        message: 'A tela ainda não expôs o resumo da SIN nesta atualização.',
+        body: 'Espere a página terminar de atualizar e, se precisar, feche e abra o painel quando o resumo reaparecer.',
+        inlineAvailable: false
+      });
       return;
     }
-
+    shell.inlineButton.disabled = true;
+    if (!context.historyIdentity?.absoluteUrl) {
+      this.renderWaitingState(shell, {
+        meta: context.itemId ? `Item ${context.itemId} • aguardando link nativo` : 'Aguardando link nativo do acompanhamento',
+        message: 'Modo leve: sem link nativo confiável.',
+        body: 'O painel só busca o acompanhamento quando o link nativo estiver visível nesta tela.',
+        inlineAvailable: Boolean(safeHistoryUrl)
+      });
+      return;
+    }
     if (!confirmedContext || !context.isStable) {
-      this.history.abort();
-      this.clearParsedState();
-      setShellMeta(
-        shell,
-        context.sinId
-          ? `SIN ${context.sinId} • aguardando consistencia`
-          : 'Aguardando consistencia da SIN'
-      );
-      setShellState(shell, 'O contexto ainda nao ficou consistente nesta atualizacao.', 'warning');
-      renderEmpty(shell, 'Aguarde o proximo refresh da pagina ou feche e abra o painel quando a tela estabilizar.');
+      this.renderWaitingState(shell, {
+        meta: context.sinId ? `SIN ${context.sinId} • aguardando consistência` : 'Aguardando consistência da SIN',
+        message: 'O contexto ainda não ficou consistente nesta atualização.',
+        body: 'Aguarde o próximo refresh da página ou feche e abra o painel quando a tela estabilizar.',
+        inlineAvailable: Boolean(safeHistoryUrl)
+      });
       return;
     }
 
@@ -291,11 +261,11 @@ export class SinSidebarApp {
     setShellMeta(
       shell,
       confirmedContext.sinId
-        ? `SIN ${confirmedContext.sinId} • historico sob demanda`
-        : 'Historico do item carregado sob demanda'
+        ? `SIN ${confirmedContext.sinId} • histórico sob demanda`
+        : 'Histórico do item carregado sob demanda'
     );
-    setShellState(shell, 'Carregando historico...', 'default');
-    renderEmpty(shell, 'Buscando o conteudo de KM Acompanhamento...');
+    setShellState(shell, 'Carregando histórico...', 'default');
+    renderEmpty(shell, 'Buscando o conteúdo de KM Acompanhamento...');
 
     let result: SinHistoryResult;
     try {
@@ -305,7 +275,7 @@ export class SinSidebarApp {
       result = {
         mode: 'error',
         timeline: [],
-        diagnostic: 'Falha ao buscar ou interpretar o historico.',
+        diagnostic: 'Falha ao buscar ou interpretar o histórico.',
         actionHint: 'Feche e abra o painel novamente para tentar de novo.'
       };
     }
@@ -314,9 +284,31 @@ export class SinSidebarApp {
     this.renderResult(shell, confirmedContext, result);
   }
 
+  private renderWaitingState(shell: ShellRefs, options: {
+    meta: string; message: string; body: string; inlineAvailable: boolean;
+  }): void {
+    this.history.abort();
+    this.clearParsedState();
+    shell.inlineButton.disabled = !options.inlineAvailable;
+    setShellMeta(shell, options.meta);
+    setShellState(shell, options.message, 'warning');
+    renderEmpty(shell, options.body);
+  }
+
   private renderResult(shell: ShellRefs, context: SinPageContext, result: SinHistoryResult): void {
-    const safeHistoryUrl = getSafeHistoryUrl(context.historyUrl) || window.location.href;
+    const safeHistoryUrl = getSafeHistoryUrl(context.historyUrl);
+    this.clearParsedState();
+    if (!safeHistoryUrl) {
+      shell.inlineButton.disabled = true;
+      setShellState(shell, 'Histórico bloqueado por origem inesperada.', 'warning');
+      renderEmpty(shell, 'O contexto não possui uma URL confiável de histórico.');
+      return;
+    }
+
     this.latestResult = result;
+    this.latestResultScope = this.getContextScopeKey(context);
+
+    shell.inlineButton.disabled = result.mode === 'session-error';
 
     if (result.mode === 'parsed') {
       this.latestParsed = {
@@ -330,54 +322,39 @@ export class SinSidebarApp {
       return;
     }
 
-    this.clearParsedState();
-
     if (result.mode === 'session-error') {
-      setShellState(shell, 'Sessao expirada ou acesso negado.', 'error');
+      setShellState(shell, 'Sessão expirada ou acesso negado.', 'error');
       const message = [result.diagnostic, result.actionHint].filter(Boolean).join(' ');
-      renderEmpty(shell, message || 'A sessao do Klassmatt expirou. Recarregue a pagina (F5).');
-      return;
-    }
-
-    if (result.mode === 'blocked' && getSafeHistoryUrl(context.historyUrl)) {
-      setShellState(shell, 'Historico bloqueado por seguranca.', 'warning');
-      renderIframeFallbackPrompt(shell, result.diagnostic, () => {
-        setShellState(shell, 'Carregando visualizacao segura...', 'warning');
-        renderIframeFallback(
-          shell,
-          safeHistoryUrl,
-          result.diagnostic,
-          result.inlineHtml,
-          result.inlineBaseUrl
-        );
-      });
+      renderEmpty(shell, message || 'A sessão do Klassmatt expirou. Recarregue a página (F5).');
       return;
     }
 
     if (result.mode === 'empty') {
-      setShellState(shell, 'Nenhum evento encontrado no historico.', 'warning');
-      renderEmpty(shell, result.diagnostic || 'O historico nao trouxe eventos para este item.');
+      setShellState(shell, 'Nenhum evento encontrado no histórico.', 'warning');
+      renderEmpty(shell, result.diagnostic || 'O histórico não trouxe eventos para este item.');
       return;
     }
 
-    if (result.mode === 'iframe' && getSafeHistoryUrl(context.historyUrl)) {
-      setShellState(shell, 'Formato nao reconhecido. Visualizacao segura disponivel sob demanda.', 'warning');
+    if (result.mode === 'blocked' || result.mode === 'iframe') {
+      const state = result.mode === 'blocked'
+        ? 'Histórico bloqueado por segurança.'
+        : result.diagnostic || 'Não foi possível exibir o histórico. Visualização segura disponível sob demanda.';
+      setShellState(shell, state, 'warning');
       renderIframeFallbackPrompt(shell, result.diagnostic, () => {
-        setShellState(shell, 'Carregando visualizacao segura...', 'warning');
-        renderIframeFallback(
-          shell,
-          safeHistoryUrl,
-          result.diagnostic,
-          result.inlineHtml,
-          result.inlineBaseUrl
-        );
+        if (this.latestResult !== result || this.currentShell !== shell || !this.panelOpen
+          || this.latestResultScope !== this.getContextScopeKey(resolveQuickPageContext())) return;
+        setShellState(shell, 'Carregando visualização segura...', 'warning');
+        renderIframeFallback(shell, {
+          url: safeHistoryUrl, diagnostic: result.diagnostic,
+          rawHtml: result.inlineHtml, baseUrl: result.inlineBaseUrl
+        });
       });
       return;
     }
 
     const displayMsg = [result.diagnostic, result.actionHint].filter(Boolean).join(' ');
-    setShellState(shell, result.diagnostic || 'Falha ao carregar o historico.', 'error');
-    renderEmpty(shell, displayMsg || 'Nao foi possivel renderizar o acompanhamento.');
+    setShellState(shell, result.diagnostic || 'Falha ao carregar o histórico.', 'error');
+    renderEmpty(shell, displayMsg || 'Não foi possível renderizar o acompanhamento.');
   }
 
   private renderStoredTimeline(shell: ShellRefs, appendFrom?: number): void {
@@ -385,7 +362,7 @@ export class SinSidebarApp {
 
     const visibleTimeline = this.getVisibleTimeline();
     if (visibleTimeline.length === 0) {
-      setShellState(shell, 'Nenhum comentario amarelo encontrado.', 'warning');
+      setShellState(shell, 'Nenhum comentário amarelo encontrado.', 'warning');
       renderEmpty(shell, 'Ative o modo Tudo para ver o acompanhamento completo deste item.');
       return;
     }
@@ -407,15 +384,13 @@ export class SinSidebarApp {
       timeline: renderedTimeline,
       loadedCount,
       totalCount: visibleTimeline.length,
-      onLoadMore: renderedTimeline.length < visibleTimeline.length ? this.handleLoadMoreClick : null
+      onLoadMore: loadedCount < visibleTimeline.length ? this.handleLoadMoreClick : null
     };
 
     if (appendFrom === undefined) {
       renderTimeline(shell, model);
     } else {
-      appendTimeline(shell, {
-        ...model
-      });
+      appendTimeline(shell, model);
     }
   }
 
@@ -457,6 +432,13 @@ export class SinSidebarApp {
     this.panelOpen = this.inlinePanelOverride ?? this.settings.alwaysOpen;
   }
 
+  // The latest result is reusable only while the page still shows the same scope it was fetched for.
+  private isLatestResultFor(context: QuickSinPageContext | SinPageContext): boolean {
+    if (!this.latestResult) return false;
+    const scope = this.getContextScopeKey(context);
+    return scope === this.latestResultScope && scope === this.getContextScopeKey(resolveQuickPageContext());
+  }
+
   private getContextScopeKey(context: QuickSinPageContext | SinPageContext): string | null {
     const identityScope = context.historyIdentity?.fingerprint
       || context.historyUrl
@@ -484,8 +466,8 @@ export class SinSidebarApp {
     this.syncPanelOpenState();
   }
 
-  private syncInlineToggle(_context: QuickSinPageContext = resolveQuickPageContext()): void {
-    const linkEl = _context.linkEl;
+  private syncInlineToggle(context: QuickSinPageContext = resolveQuickPageContext()): void {
+    const linkEl = context.linkEl;
     const parent = linkEl?.parentElement;
 
     if (!linkEl || !parent) {
@@ -548,7 +530,7 @@ export class SinSidebarApp {
     shell.modeButton.dataset.mode = mode;
     shell.modeButton.textContent = mode === 'all' ? 'Amarelos' : 'Tudo';
     shell.modeButton.title = mode === 'all'
-      ? 'Clique para mostrar somente os comentarios amarelos'
+      ? 'Clique para mostrar somente os comentários amarelos'
       : 'Clique para mostrar todo o acompanhamento';
   }
 
@@ -563,7 +545,7 @@ export class SinSidebarApp {
     }
 
     await new Promise<void>((resolve) => {
-      window.setTimeout(resolve, 140);
+      window.setTimeout(resolve, CONTEXT_CONFIRM_DELAY_MS);
     });
 
     if (serial !== this.loadSerial || !this.panelOpen) return null;
@@ -603,10 +585,7 @@ export class SinSidebarApp {
       this.currentShell.layoutEl.classList.add('km-sin-collapsed');
     }
 
-    if (this.currentShell && !this.currentShell.layoutEl.isConnected) {
-      this.currentShell = null;
-      this.currentViewRoot = null;
-    }
+    this.pruneDisconnectedShell();
   }
 
   private pruneDisconnectedShell(): void {
@@ -618,14 +597,25 @@ export class SinSidebarApp {
   }
 
   private syncSettingsFromStorage(): void {
-    const storedSettings = loadSettings();
-    this.settings = storedSettings;
+    this.updateSettingsState(loadSettings());
+  }
+
+  private updateSettingsState(nextSettings: SinPanelSettings): {
+    alwaysOpenChanged: boolean; modeChanged: boolean; wasOpen: boolean;
+  } {
+    const alwaysOpenChanged = nextSettings.alwaysOpen !== this.settings.alwaysOpen;
+    const modeChanged = nextSettings.timelineMode !== this.settings.timelineMode;
+    const wasOpen = this.panelOpen;
+    this.settings = nextSettings;
+    if (alwaysOpenChanged) this.inlinePanelOverride = null;
     this.syncPanelOpenState();
+    return { alwaysOpenChanged, modeChanged, wasOpen };
   }
 
   private clearParsedState(): void {
     this.latestParsed = null;
     this.latestResult = null;
+    this.latestResultScope = null;
     this.renderedCount = 0;
   }
 
@@ -637,12 +627,12 @@ export class SinSidebarApp {
   }
 
   private buildTimelineSummary(loadedCount: number, totalVisible: number): string {
-    if (!this.latestParsed) return 'Historico carregado.';
+    if (!this.latestParsed) return 'Histórico carregado.';
 
     if (this.settings.timelineMode === 'yellow-only') {
       return loadedCount < totalVisible
-        ? `Exibindo ${loadedCount} de ${totalVisible} evento(s) com comentario amarelo`
-        : `Exibindo ${totalVisible} evento(s) com comentario amarelo`;
+        ? `Exibindo ${loadedCount} de ${totalVisible} evento(s) com comentário amarelo`
+        : `Exibindo ${totalVisible} evento(s) com comentário amarelo`;
     }
 
     const totalEventos = this.latestParsed.result.summary.totalEventos;

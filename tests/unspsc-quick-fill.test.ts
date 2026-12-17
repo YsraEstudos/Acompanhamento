@@ -11,6 +11,17 @@ function readFixture(): string {
   return fs.readFileSync(fixturePath, 'utf8');
 }
 
+function pendingRecord(stage: string, overrides: Record<string, unknown> = {}) {
+  return { code: '27112104', stage,
+    itemScope: `${window.location.origin}${window.location.pathname.toLowerCase()}|665709`,
+    createdAt: Date.now(), updatedAt: Date.now(), ...overrides };
+}
+
+function markSelectedModal(modal: HTMLElement, code = '27112104'): void {
+  modal.querySelector<HTMLInputElement>('#txtCodigoUnspsc')!.value = code;
+  modal.querySelector('#divUNSPSC')!.innerHTML = `<table id="dgUNSPSC"><tbody><tr><td><input type="checkbox" checked name="ctl00$Body$dgUNSPSC$ckSelUNSPSC"></td><td><a id="lbCodigo">${code}</a></td></tr></tbody></table>`;
+}
+
 function buildModal(
   resultCode = '27112104',
   description = 'Drill bits',
@@ -125,13 +136,147 @@ describe('normalizeUnspscCode', () => {
 });
 
 describe('UnspscQuickFillApp', () => {
+  it('rejects an unknown persisted stage without starting a native lookup', async () => {
+    sessionStorage.setItem('km_unspsc_pending_v1', JSON.stringify({ code: '27112104', stage: 'unknown' }));
+    const lookup = installModalOnLookup();
+    const click = vi.spyOn(lookup, 'click');
+    const app = new UnspscQuickFillApp({ hookAspNet: false });
+    try {
+      app.init();
+      await flush();
+      expect(click).not.toHaveBeenCalled();
+      expect(document.querySelector('#tableUNSPSC')).toBeNull();
+      expect(document.body.classList.contains('km-unspsc-running')).toBe(false);
+    } finally { app.destroy(); }
+  });
   beforeEach(() => {
     document.documentElement.innerHTML = readFixture();
     sessionStorage.clear();
+    window.history.replaceState({}, '', 'https://demo.klassmatt.com.br/ITEM_Edita.aspx?IdItem=665709');
   });
 
   afterEach(() => {
     document.body.classList.remove('km-unspsc-running');
+  });
+
+  it.each(['legacy', 'other-item', 'expired', 'too-old', 'future'])(
+    'discards a %s pending operation before a manual modal appears', async (kind) => {
+      const record = kind === 'legacy' ? { code: '27112104', stage: 'searching' }
+        : pendingRecord('searching', kind === 'other-item' ? { itemScope: 'other-item' }
+          : kind === 'expired' ? { createdAt: Date.now() - 31000, updatedAt: Date.now() - 31000 }
+          : kind === 'too-old' ? { createdAt: Date.now() - 121000 }
+          : { createdAt: Date.now() + 1000, updatedAt: Date.now() + 1000 });
+      sessionStorage.setItem('km_unspsc_pending_v1', JSON.stringify(record));
+      const app = new UnspscQuickFillApp({ hookAspNet: false, timeoutMs: 100 });
+      try {
+        app.init();
+        expect(sessionStorage.getItem('km_unspsc_pending_v1')).toBeNull();
+        const modal = buildModal();
+        const search = vi.spyOn(modal.querySelector<HTMLInputElement>('#butPesquisar')!, 'click');
+        document.body.append(modal);
+        await flush(100);
+        expect(search).not.toHaveBeenCalled();
+        expect(document.querySelector<HTMLInputElement>('#txtUNSPSC')?.value).toContain('40141607');
+      } finally { app.destroy(); }
+    }
+  );
+
+  it('resumes a fresh operation when its modal arrives later on the same item', async () => {
+    sessionStorage.setItem('km_unspsc_pending_v1', JSON.stringify(pendingRecord('opening')));
+    const app = new UnspscQuickFillApp({ hookAspNet: false, timeoutMs: 500 });
+    try {
+      app.init();
+      expect(sessionStorage.getItem('km_unspsc_pending_v1')).not.toBeNull();
+      document.body.append(buildModal());
+      await waitForStatus('preenchida');
+      expect(document.querySelector<HTMLInputElement>('#txtUNSPSC')?.value).toContain('27112104');
+    } finally { app.destroy(); }
+  });
+
+  it('retries an interrupted selection instead of closing an unselected modal', async () => {
+    sessionStorage.setItem('km_unspsc_pending_v1', JSON.stringify(pendingRecord('selecting')));
+    const modal = buildModal('40141607');
+    const search = vi.spyOn(modal.querySelector<HTMLInputElement>('#butPesquisar')!, 'click');
+    const close = vi.spyOn(modal.querySelector<HTMLInputElement>('#butFechar')!, 'click');
+    document.body.append(modal);
+    const app = new UnspscQuickFillApp({ hookAspNet: false, timeoutMs: 100 });
+    try {
+      app.init();
+      await waitForStatus('não encontrado');
+      expect(search).toHaveBeenCalledOnce();
+      expect(close).not.toHaveBeenCalled();
+      expect(sessionStorage.getItem('km_unspsc_pending_v1')).toBeNull();
+    } finally { app.destroy(); }
+  });
+
+  it('does not close an incompatible modal when resuming closing', async () => {
+    sessionStorage.setItem('km_unspsc_pending_v1', JSON.stringify(pendingRecord('closing')));
+    const modal = buildModal('40141607');
+    const close = vi.spyOn(modal.querySelector<HTMLInputElement>('#butFechar')!, 'click');
+    document.body.append(modal);
+    const app = new UnspscQuickFillApp({ hookAspNet: false, timeoutMs: 100 });
+    try {
+      app.init();
+      await waitForStatus('Falha na consulta');
+      expect(close).not.toHaveBeenCalled();
+      expect(sessionStorage.getItem('km_unspsc_pending_v1')).toBeNull();
+    } finally { app.destroy(); }
+  });
+
+  it('preserves an already checked selection instead of toggling it off on resume', async () => {
+    sessionStorage.setItem('km_unspsc_pending_v1', JSON.stringify(pendingRecord('selecting')));
+    const modal = buildModal();
+    markSelectedModal(modal);
+    const selector = modal.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+    const click = vi.spyOn(selector, 'click');
+    document.body.append(modal);
+    const app = new UnspscQuickFillApp({ hookAspNet: false, timeoutMs: 100 });
+    try {
+      app.init();
+      await waitForStatus('preenchida');
+      expect(click).not.toHaveBeenCalled();
+    } finally { app.destroy(); }
+  });
+
+  it('cancels an active lookup before acting on another item', async () => {
+    const lookup = installModalOnLookup();
+    lookup.replaceWith(lookup.cloneNode(true));
+    const app = new UnspscQuickFillApp({ hookAspNet: false, timeoutMs: 300 });
+    try {
+      app.init();
+      const input = document.querySelector<HTMLInputElement>('[data-role="unspsc-code"]')!;
+      input.value = '27112104';
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+      window.history.replaceState({}, '', '/ITEM_Edita.aspx?IdItem=999999');
+      const modal = buildModal();
+      const search = vi.spyOn(modal.querySelector<HTMLInputElement>('#butPesquisar')!, 'click');
+      document.body.append(modal);
+      await flush(100);
+      expect(search).not.toHaveBeenCalled();
+      expect(sessionStorage.getItem('km_unspsc_pending_v1')).toBeNull();
+    } finally { app.destroy(); }
+  });
+
+  it('cancels a lookup when the native item changes without changing the URL', async () => {
+    const item = document.createElement('input');
+    item.id = 'txtNumero';
+    item.value = '111111';
+    document.body.append(item);
+    const lookup = installModalOnLookup();
+    lookup.replaceWith(lookup.cloneNode(true));
+    const app = new UnspscQuickFillApp({ hookAspNet: false, timeoutMs: 300 });
+    try {
+      app.init();
+      const input = document.querySelector<HTMLInputElement>('[data-role="unspsc-code"]')!;
+      input.value = '27112104';
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+      item.value = '222222';
+      const modal = buildModal();
+      const search = vi.spyOn(modal.querySelector<HTMLInputElement>('#butPesquisar')!, 'click');
+      document.body.append(modal);
+      await flush(100);
+      expect(search).not.toHaveBeenCalled();
+    } finally { app.destroy(); }
   });
 
   it('injects one quick field initialized from the native UNSPSC', () => {
@@ -184,7 +329,7 @@ describe('UnspscQuickFillApp', () => {
 
   it('replaces an existing UNSPSC instead of treating its old grid as search results', async () => {
     document.documentElement.innerHTML = readFixture().replaceAll('tabCategoriasMulti', 'tabCategorias');
-    sessionStorage.setItem('km_unspsc_pending_v1', JSON.stringify({ code: '27112104', stage: 'opening' }));
+    sessionStorage.setItem('km_unspsc_pending_v1', JSON.stringify(pendingRecord('opening')));
     const modal = buildModal('27112104', 'Drill bits', 'table1');
     modal.querySelector<HTMLElement>('#divUNSPSC')!.innerHTML = `
       <table id="dgUNSPSC"><tbody><tr>
@@ -209,8 +354,9 @@ describe('UnspscQuickFillApp', () => {
   it.each(['opening', 'searching', 'selecting', 'closing'])(
     'waits for delayed native application when resuming %s', async (stage) => {
       vi.useFakeTimers();
-      sessionStorage.setItem('km_unspsc_pending_v1', JSON.stringify({ code: '27112104', stage }));
+      sessionStorage.setItem('km_unspsc_pending_v1', JSON.stringify(pendingRecord(stage)));
       const modal = buildModal();
+      if (stage === 'closing') markSelectedModal(modal);
       const close = modal.querySelector<HTMLInputElement>('#butFechar')!;
       const delayedClose = close.cloneNode(true) as HTMLInputElement;
       close.replaceWith(delayedClose);
@@ -244,8 +390,9 @@ describe('UnspscQuickFillApp', () => {
 
   it('cleans up a resumed application timeout and allows another lookup', async () => {
     vi.useFakeTimers();
-    sessionStorage.setItem('km_unspsc_pending_v1', JSON.stringify({ code: '27112104', stage: 'closing' }));
+    sessionStorage.setItem('km_unspsc_pending_v1', JSON.stringify(pendingRecord('closing')));
     const modal = buildModal();
+    markSelectedModal(modal);
     const close = modal.querySelector<HTMLInputElement>('#butFechar')!;
     const stalledClose = close.cloneNode(true) as HTMLInputElement;
     close.replaceWith(stalledClose);
@@ -275,7 +422,7 @@ describe('UnspscQuickFillApp', () => {
 
   it('resumes closing without a modal and waits for a property-only update', async () => {
     vi.useFakeTimers();
-    sessionStorage.setItem('km_unspsc_pending_v1', JSON.stringify({ code: '27112104', stage: 'closing' }));
+    sessionStorage.setItem('km_unspsc_pending_v1', JSON.stringify(pendingRecord('closing')));
     const app = new UnspscQuickFillApp({ hookAspNet: false, timeoutMs: 300 });
     try {
       app.init();
@@ -303,7 +450,7 @@ describe('UnspscQuickFillApp', () => {
       await waitForStatus('preenchida');
       expect(document.querySelector('[data-role="unspsc-status"]')?.textContent).toContain('preenchida');
       const broadObservations = observe.mock.calls.filter(([root]) => root === document.body || root === document.documentElement);
-      expect(broadObservations.length).toBeGreaterThan(0);
+      expect(broadObservations).toHaveLength(1);
       expect(broadObservations.every(([, options]) => options?.attributes !== true)).toBe(true);
       expect(observe.mock.calls.some(([, options]) => options?.attributes === true)).toBe(true);
     } finally {
@@ -381,29 +528,33 @@ describe('UnspscQuickFillApp', () => {
 
   it('reinjects once after ASP.NET replaces the classification cell', async () => {
     const app = new UnspscQuickFillApp({ hookAspNet: false, autoSubmitDelayMs: 0, timeoutMs: 300 });
-    app.init();
-
-    const oldCell = document.querySelector<HTMLElement>('#unspsc-cell')!;
-    const replacement = oldCell.cloneNode(true) as HTMLElement;
-    replacement.querySelector('[data-km-unspsc-quick="1"]')?.remove();
-    oldCell.replaceWith(replacement);
-    await flush(100);
-
-    expect(document.querySelectorAll('[data-km-unspsc-quick="1"]')).toHaveLength(1);
-
-    app.destroy();
+    try {
+      app.init();
+      const oldCell = document.querySelector<HTMLElement>('#unspsc-cell')!;
+      const replacement = oldCell.cloneNode(true) as HTMLElement;
+      replacement.querySelector('[data-km-unspsc-quick="1"]')?.remove();
+      oldCell.replaceWith(replacement);
+      await vi.waitFor(() => {
+        expect(document.querySelectorAll('[data-km-unspsc-quick="1"]')).toHaveLength(1);
+      }, { timeout: 1500, interval: 10 });
+    } finally { app.destroy(); }
   });
 
   it('ignores unrelated external mutations instead of rescanning classification controls', async () => {
+    vi.useFakeTimers();
     const app = new UnspscQuickFillApp({ hookAspNet: false });
-    app.init();
-    const syncSpy = vi.spyOn(app, 'sync');
-
-    document.body.appendChild(document.createElement('div'));
-    await flush(220);
-
-    expect(syncSpy).not.toHaveBeenCalled();
-    app.destroy();
+    try {
+      app.init();
+      await vi.advanceTimersByTimeAsync(100);
+      const syncSpy = vi.spyOn(app, 'sync');
+      document.body.appendChild(document.createElement('div'));
+      await vi.advanceTimersByTimeAsync(220);
+      expect(syncSpy).not.toHaveBeenCalled();
+      syncSpy.mockRestore();
+    } finally {
+      app.destroy();
+      vi.useRealTimers();
+    }
   });
 
   it('does not serialize results HTML while waiting for a native lookup', async () => {
@@ -452,16 +603,15 @@ describe('UnspscQuickFillApp', () => {
 
   it('removes the quick field when a postback switches to the native code model', async () => {
     const app = new UnspscQuickFillApp({ hookAspNet: false, autoSubmitDelayMs: 0, timeoutMs: 300 });
-    app.init();
-    expect(document.querySelector('[data-km-unspsc-quick="1"]')).not.toBeNull();
-
-    addNativeCodeInput();
-    await flush(100);
-
-    expect(document.querySelector('[data-km-unspsc-quick="1"]')).toBeNull();
-    expect(document.querySelector('#txtCodUNSPSC')).not.toBeNull();
-
-    app.destroy();
+    try {
+      app.init();
+      expect(document.querySelector('[data-km-unspsc-quick="1"]')).not.toBeNull();
+      addNativeCodeInput();
+      await vi.waitFor(() => {
+        expect(document.querySelector('[data-km-unspsc-quick="1"]')).toBeNull();
+        expect(document.querySelector('#txtCodUNSPSC')).not.toBeNull();
+      }, { timeout: 1500, interval: 10 });
+    } finally { app.destroy(); }
   });
 
   it('leaves the native lookup click untouched', () => {

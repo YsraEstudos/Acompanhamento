@@ -66,6 +66,21 @@ describe('ASP.NET subscription adapter', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it('retries discovery once when the page finishes loading after the polling window', async () => {
+    vi.stubGlobal('unsafeWindow', {});
+    const callback = vi.fn();
+    cleanups.push(subscribeAspNetEndRequest(callback));
+    await vi.advanceTimersByTimeAsync(8500);
+    expect(vi.getTimerCount()).toBe(0);
+
+    const { manager, notify } = installManager();
+    window.dispatchEvent(new Event('load'));
+
+    expect(manager.add_endRequest).toHaveBeenCalledOnce();
+    notify();
+    expect(callback).toHaveBeenCalledOnce();
+  });
+
   it('cancels discovery before attachment and supports a fresh subscription', async () => {
     const { manager } = installManager();
     const dispose = subscribeAspNetEndRequest(vi.fn());

@@ -3,17 +3,13 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const VERSION_PATTERN = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
-const INSTALL_URL = 'https://ysraestudos.github.io/Acompanhamento/sin-inline.user.js';
-const UPDATE_URL = 'https://ysraestudos.github.io/Acompanhamento/sin-inline.meta.js';
-const MATCHES = [
-  'https://*.klassmatt.com.br/*SIN_Item_Edita.aspx*',
-  'https://*.klassmatt.com.br/*ITEM_Edita.aspx*',
-  'https://klassmatt.com.br/*SIN_Item_Edita.aspx*',
-  'https://klassmatt.com.br/*ITEM_Edita.aspx*'
-];
-const CONNECTS = ['*.klassmatt.com.br', 'klassmatt.com.br'];
-const GRANTS = ['GM_registerMenuCommand', 'GM_unregisterMenuCommand', 'GM_xmlhttpRequest', 'unsafeWindow'];
+import {
+  getReleaseUrls,
+  isValidReleaseVersion,
+  USERSCRIPT_CONNECTS,
+  USERSCRIPT_GRANTS,
+  USERSCRIPT_MATCHES
+} from './release-config.mjs';
 
 function assertEqual(actual, expected, label) {
   if (actual !== expected) throw new Error(`${label} mismatch: expected ${expected}, received ${actual}`);
@@ -43,15 +39,16 @@ function parseMetadata(contents) {
   assertEqual(values('version').length, 1, '@version occurrences');
   assertEqual(values('updateURL').length, 1, '@updateURL occurrences');
   assertEqual(values('downloadURL').length, 1, '@downloadURL occurrences');
-  if (!VERSION_PATTERN.test(version) || path.basename(version) !== version) {
+  if (!isValidReleaseVersion(version)) {
     throw new Error(`userscript metadata has an unsafe @version: ${version}`);
   }
 
-  assertEqual(value('updateURL'), UPDATE_URL, '@updateURL');
-  assertEqual(value('downloadURL'), `https://ysraestudos.github.io/Acompanhamento/releases/${version}/sin-inline.user.js`, '@downloadURL');
-  assertEqual(JSON.stringify(values('grant')), JSON.stringify(GRANTS), '@grant');
-  assertEqual(JSON.stringify(values('connect')), JSON.stringify(CONNECTS), '@connect');
-  assertEqual(JSON.stringify(values('match')), JSON.stringify(MATCHES), '@match');
+  const urls = getReleaseUrls(version);
+  assertEqual(value('updateURL'), urls.updateUrl, '@updateURL');
+  assertEqual(value('downloadURL'), urls.downloadUrl, '@downloadURL');
+  assertEqual(JSON.stringify(values('grant')), JSON.stringify(USERSCRIPT_GRANTS), '@grant');
+  assertEqual(JSON.stringify(values('connect')), JSON.stringify(USERSCRIPT_CONNECTS), '@connect');
+  assertEqual(JSON.stringify(values('match')), JSON.stringify(USERSCRIPT_MATCHES), '@match');
 
   return { block: blockMatch[0], version };
 }
@@ -68,6 +65,7 @@ async function readDistribution(baseDir, label) {
   const script = await fs.readFile(path.join(baseDir, 'sin-inline.user.js'));
   const metadata = parseMetadata(script.toString('utf8'));
   const version = metadata.version;
+  const urls = getReleaseUrls(version);
   const meta = await fs.readFile(path.join(baseDir, 'sin-inline.meta.js'));
   assertBytes(meta, Buffer.from(`${metadata.block}\n`), `${label}/sin-inline.meta.js`);
 
@@ -75,9 +73,9 @@ async function readDistribution(baseDir, label) {
   const latest = await fs.readFile(path.join(baseDir, 'latest.json'));
   const manifest = parseJson(latest, `${label}/latest.json`);
   assertEqual(manifest.version, version, `${label}/latest.json version`);
-  assertEqual(manifest.installUrl, INSTALL_URL, `${label}/latest.json installUrl`);
-  assertEqual(manifest.updateUrl, UPDATE_URL, `${label}/latest.json updateUrl`);
-  assertEqual(manifest.downloadUrl, `https://ysraestudos.github.io/Acompanhamento/releases/${version}/sin-inline.user.js`, `${label}/latest.json downloadUrl`);
+  assertEqual(manifest.installUrl, urls.installUrl, `${label}/latest.json installUrl`);
+  assertEqual(manifest.updateUrl, urls.updateUrl, `${label}/latest.json updateUrl`);
+  assertEqual(manifest.downloadUrl, urls.downloadUrl, `${label}/latest.json downloadUrl`);
   assertEqual(manifest.sha256, digest, `${label}/latest.json sha256`);
 
   const releaseDir = path.join(baseDir, 'releases', version);
@@ -89,17 +87,11 @@ async function readDistribution(baseDir, label) {
   return { version, sha256: digest, script, meta, latest, releaseScript, checksum };
 }
 
-function normalizeLocation(input) {
-  const requested = input.location ?? input.distribution ?? input.target;
-  if (requested === 'dist' || requested === 'published' || requested === 'both') return requested;
-  if (input.published === true) return 'published';
-  if (input.published === false) return 'dist';
-  return 'both';
-}
+const LOCATIONS = ['dist', 'published', 'both'];
 
-export async function validateReleaseArtifacts(input) {
-  const { projectDir } = input;
-  const location = normalizeLocation(input);
+export async function validateReleaseArtifacts({ projectDir, location = 'both' }) {
+  if (!LOCATIONS.includes(location)) throw new Error(`unknown release location: ${location}`);
+
   const distributions = [];
   if (location === 'dist' || location === 'both') {
     distributions.push(await readDistribution(path.join(projectDir, 'dist'), 'dist'));
@@ -120,7 +112,9 @@ export async function validateReleaseArtifacts(input) {
 }
 
 async function main() {
-  const location = process.argv.includes('--published') ? 'published' : process.argv.includes('--both') ? 'both' : 'dist';
+  const location = process.argv.includes('--published')
+    ? 'published'
+    : process.argv.includes('--both') ? 'both' : 'dist';
   const result = await validateReleaseArtifacts({ projectDir: process.cwd(), location });
   console.log(`Release artifacts valid (${location}): ${result.version} ${result.sha256}`);
 }

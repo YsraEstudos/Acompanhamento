@@ -19,6 +19,39 @@ function installHistoryFetch() {
 }
 
 describe('HistoryRepository', () => {
+  it('recognizes login redirects even when ReturnUrl mentions Historico.aspx', async () => {
+    const response = new Response('<form action="Login.aspx"><p>Entrar</p></form>', { headers: { 'content-type': 'text/html' } });
+    Object.defineProperties(response, { url: { value: 'https://demo.klassmatt.com.br/Login.aspx?ReturnUrl=%2fHistorico.aspx%3fId%3d209355' }, redirected: { value: true } });
+    vi.stubGlobal('fetch', vi.fn(async () => response));
+    const result = await new HistoryRepository().get(context());
+    expect(result).toMatchObject({ mode: 'session-error', actionHint: expect.stringContaining('F5') });
+  });
+  it('refreshes the same history after the short cache validity expires', async () => {
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(100000);
+    const fetch = installHistoryFetch();
+    const repository = new HistoryRepository();
+    await repository.get(context());
+    clock.mockReturnValue(104999);
+    await repository.get(context());
+    expect(fetch).toHaveBeenCalledOnce();
+    clock.mockReturnValue(105001);
+    await repository.get(context());
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+  it.each(['error-page', 'redirect'])('does not cache a session failure (%s) as a successful history', async (kind) => {
+    const failedResponse = new Response('<form action="Erro.aspx"><div id="DivDescricao">Expired</div></form>', { headers: { 'content-type': 'text/html' } });
+    if (kind === 'redirect') Object.defineProperties(failedResponse, {
+      url: { value: 'https://demo.klassmatt.com.br/Login.aspx' }, redirected: { value: true }
+    });
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(failedResponse)
+      .mockResolvedValueOnce(new Response(history, { headers: { 'content-type': 'text/html' } }));
+    vi.stubGlobal('fetch', fetchMock);
+    const repository = new HistoryRepository();
+    expect((await repository.get(context())).mode).toBe('session-error');
+    expect((await repository.get(context())).mode).toBe('parsed');
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
   afterEach(() => {
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
@@ -68,7 +101,7 @@ describe('HistoryRepository', () => {
 
   it('keeps the timeout diagnostic available to the panel', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => {
-      const error = new Error('Timeout ao carregar o historico.');
+      const error = new Error('Timeout ao carregar o histórico.');
       error.name = 'TimeoutError';
       throw error;
     }));
@@ -78,13 +111,13 @@ describe('HistoryRepository', () => {
   });
 
   it.each([
-    ['HTTP_STATUS', 401, 'mensagem HTTP mudou'],
-    ['HTTP_STATUS', 503, 'mensagem HTTP mudou'],
-    ['NETWORK', undefined, 'mensagem de rede mudou'],
-    ['TIMEOUT', undefined, 'mensagem de timeout mudou'],
-    ['CONTENT_TYPE', undefined, 'mensagem de content type mudou'],
-    ['ORIGIN_BLOCKED', undefined, 'mensagem de origem mudou']
-  ] as const)('classifies %s from stable metadata instead of its message', async (code, status, message) => {
+    ['HTTP_STATUS', 401, 'mensagem HTTP mudou', 'session-error'],
+    ['HTTP_STATUS', 503, 'mensagem HTTP mudou', 'iframe'],
+    ['NETWORK', undefined, 'mensagem de rede mudou', 'iframe'],
+    ['TIMEOUT', undefined, 'mensagem de timeout mudou', 'iframe'],
+    ['CONTENT_TYPE', undefined, 'mensagem de content type mudou', 'iframe'],
+    ['ORIGIN_BLOCKED', undefined, 'mensagem de origem mudou', 'blocked']
+  ] as const)('classifies %s from stable metadata instead of its message', async (code, status, message, expectedMode) => {
     const error = new Error(message) as Error & { code: string; status?: number };
     error.code = code;
     if (status !== undefined) error.status = status;
@@ -94,17 +127,17 @@ describe('HistoryRepository', () => {
 
     const result = await new HistoryRepository().get(context());
 
-    expect(result.mode).toBe(code === 'ORIGIN_BLOCKED' ? 'blocked' : 'iframe');
+    expect(result.mode).toBe(expectedMode);
     if (code === 'HTTP_STATUS' && status === 401) {
       expect(result.diagnostic).toContain('recusou o acesso');
     } else if (code === 'HTTP_STATUS') {
       expect(result.diagnostic).toContain('erro interno');
     } else if (code === 'NETWORK') {
-      expect(result.diagnostic).toContain('Falha de conexao');
+      expect(result.diagnostic).toContain('Falha de conexão');
     } else if (code === 'TIMEOUT') {
       expect(result.diagnostic).toContain('demorou demais');
     } else if (code === 'CONTENT_TYPE') {
-      expect(result.diagnostic).toContain('conteudo inesperado');
+      expect(result.diagnostic).toContain('conteúdo inesperado');
     } else {
       expect(result.diagnostic).toContain('origem inesperada');
     }
@@ -119,7 +152,7 @@ describe('HistoryRepository', () => {
 
     const result = await new HistoryRepository().get(context());
 
-    expect(result.diagnostic).toBe('Falha ao buscar ou interpretar o historico.');
+    expect(result.diagnostic).toBe('Falha ao buscar ou interpretar o histórico.');
     expect(result.diagnostic).not.toContain(secret);
     expect(result.diagnostic).not.toContain('attacker.example');
   });
@@ -127,7 +160,7 @@ describe('HistoryRepository', () => {
   it('does not classify an arbitrary TypeError as a network failure', () => {
     const classified = classifyErrorForUser(new TypeError('parser failed after transport completed'));
 
-    expect(classified.diagnostic).toBe('Falha ao buscar ou interpretar o historico.');
+    expect(classified.diagnostic).toBe('Falha ao buscar ou interpretar o histórico.');
   });
 
   it.each([

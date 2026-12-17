@@ -14,67 +14,102 @@ const DEFAULT_SETTINGS: SinPanelSettings = {
   timelineMode: 'yellow-only'
 };
 
-// Unsaved preferences last only for this page session. A newer persisted value
-// (for example, from another tab) takes precedence over this fallback.
-let unsavedSettings: SinPanelSettings | null = null;
-let storedBeforeFailure: string | null | undefined;
+// When storage refuses a write, the preference survives only in this page. A stored value that differs from the
+// one seen before that failure (for example, saved from another tab) takes precedence again.
+interface UnsavedPreference {
+  settings: SinPanelSettings;
+  // Raw stored value seen before the failed write; null when nothing was stored or storage was unreadable.
+  storedBeforeFailure: string | null;
+}
 
-function normalizeTimelineMode(value: unknown): TimelineMode {
-  return value === 'yellow-only' ? 'yellow-only' : 'all';
+let unsavedPreference: UnsavedPreference | null = null;
+
+function normalizeTimelineMode(value: unknown, fallback: TimelineMode): TimelineMode {
+  return value === 'yellow-only' || value === 'all' ? value : fallback;
 }
 
 export function getAlwaysOpenMenuLabel(alwaysOpen: boolean): string {
   return alwaysOpen
-    ? 'Desativar acompanhamento sempre visivel'
-    : 'Ativar acompanhamento sempre visivel';
+    ? 'Desativar acompanhamento sempre visível'
+    : 'Ativar acompanhamento sempre visível';
 }
 
 export function getInlinePanelToggleLabel(panelOpen: boolean): string {
   return panelOpen ? 'Ocultar painel' : 'Mostrar painel';
 }
 
-function parseStoredSettings(raw: string): SinPanelSettings {
+// Throws when storage is blocked, which callers treat as "cannot read".
+function readStoredRaw(): string | null {
+  return localStorage.getItem(SETTINGS_KEY);
+}
+
+function parseStoredSettings(raw: string, fallbackMode: TimelineMode): SinPanelSettings {
   const parsed = JSON.parse(raw) as Partial<SinPanelSettings>;
   return {
     alwaysOpen: parsed.alwaysOpen === true,
-    timelineMode: normalizeTimelineMode(parsed.timelineMode)
+    timelineMode: normalizeTimelineMode(parsed.timelineMode, fallbackMode)
   };
 }
 
-export function loadSettings(): SinPanelSettings {
+function parseStoredSettingsOrDefault(raw: string): SinPanelSettings {
   try {
-    const raw = localStorage.getItem(SETTINGS_KEY);
-    if (unsavedSettings && (storedBeforeFailure === undefined || raw === storedBeforeFailure)) {
-      return { ...unsavedSettings };
-    }
-    unsavedSettings = null;
-    if (raw) return parseStoredSettings(raw);
+    return parseStoredSettings(raw, DEFAULT_SETTINGS.timelineMode);
+  } catch {
+    return { ...DEFAULT_SETTINGS };
+  }
+}
 
+// Migrates the v1 key once. Returns null when there is nothing to migrate or the migration cannot be written.
+function migrateLegacySettings(): SinPanelSettings | null {
+  try {
     const legacyRaw = localStorage.getItem(LEGACY_SETTINGS_KEY);
-    if (!legacyRaw) return { ...DEFAULT_SETTINGS };
+    if (!legacyRaw) return null;
 
     const migratedSettings: SinPanelSettings = {
-      ...parseStoredSettings(legacyRaw),
+      ...parseStoredSettings(legacyRaw, 'all'),
       alwaysOpen: false
     };
     localStorage.setItem(SETTINGS_KEY, JSON.stringify(migratedSettings));
     return migratedSettings;
   } catch {
-    return { ...(unsavedSettings ?? DEFAULT_SETTINGS) };
+    return null;
   }
 }
 
-export function saveSettings(settings: SinPanelSettings): boolean {
-  let persisted = false;
-  storedBeforeFailure = undefined;
+export function loadSettings(): SinPanelSettings {
+  let stored: string | null;
   try {
-    storedBeforeFailure = localStorage.getItem(SETTINGS_KEY);
+    stored = readStoredRaw();
+  } catch {
+    return { ...(unsavedPreference?.settings ?? DEFAULT_SETTINGS) };
+  }
+
+  if (unsavedPreference && stored === unsavedPreference.storedBeforeFailure) {
+    return { ...unsavedPreference.settings };
+  }
+
+  unsavedPreference = null;
+  if (stored) return parseStoredSettingsOrDefault(stored);
+  return migrateLegacySettings() ?? { ...DEFAULT_SETTINGS };
+}
+
+export function saveSettings(settings: SinPanelSettings): boolean {
+  let storedBeforeWrite: string | null = null;
+  try {
+    storedBeforeWrite = readStoredRaw();
+  } catch {
+    // Unreadable storage is recorded as "nothing stored", which keeps the unsaved preference until storage changes.
+  }
+
+  let persisted = false;
+  try {
     localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
-    unsavedSettings = null;
+    unsavedPreference = null;
     persisted = true;
   } catch {
-    unsavedSettings = { ...settings };
+    unsavedPreference = { settings: { ...settings }, storedBeforeFailure: storedBeforeWrite };
   }
+
   globalThis.dispatchEvent(new CustomEvent<SinPanelSettings>(SETTINGS_CHANGED_EVENT, {
     detail: settings
   }));

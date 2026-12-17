@@ -7,27 +7,25 @@ import {
   SETTINGS_KEY,
   type SinPanelSettings
 } from './state';
-import { shouldBootstrapSinSidebar } from './runtime-guard';
+import { isSupportedItemPath, shouldBootstrapSinSidebar } from './runtime-guard';
+import { NcmAssistApp } from './ncm-assist';
 import { UnspscQuickFillApp } from './unspsc-quick-fill';
-
-declare const GM_registerMenuCommand:
-  | ((caption: string, onClick: () => void, accessKey?: string) => number | string)
-  | undefined;
-declare const GM_unregisterMenuCommand:
-  | ((menuCommandId: number | string) => void)
-  | undefined;
 
 let app: SinSidebarApp | null = null;
 let unspscQuickFill: UnspscQuickFillApp | null = null;
+let ncmAssist: NcmAssistApp | null = null;
 let alwaysOpenMenuId: number | string | null = null;
 let bootstrapObserver: MutationObserver | null = null;
-let bootstrapCleanupTimer = 0;
+let bootstrapCheckTimer = 0;
 
-const BOOTSTRAP_OBSERVER_TIMEOUT_MS = 15000;
+// Coalesces bursts of DOM mutations into a single bootstrap check.
+const BOOTSTRAP_CHECK_DELAY_MS = 50;
 
 function unregisterAlwaysOpenMenu(): void {
   if (alwaysOpenMenuId === null || typeof GM_unregisterMenuCommand !== 'function') return;
-  GM_unregisterMenuCommand(alwaysOpenMenuId);
+  // Preserve IDs supplied by compatible userscript managers (number or string).
+  const unregister = GM_unregisterMenuCommand as (id: number | string) => void;
+  unregister(alwaysOpenMenuId);
   alwaysOpenMenuId = null;
 }
 
@@ -65,10 +63,19 @@ function cleanupBootstrapObserver(): void {
     bootstrapObserver = null;
   }
 
-  if (bootstrapCleanupTimer) {
-    window.clearTimeout(bootstrapCleanupTimer);
-    bootstrapCleanupTimer = 0;
+  if (bootstrapCheckTimer) {
+    window.clearTimeout(bootstrapCheckTimer);
+    bootstrapCheckTimer = 0;
   }
+}
+
+function scheduleBootstrapCheck(): void {
+  if (bootstrapCheckTimer) return;
+
+  bootstrapCheckTimer = window.setTimeout(() => {
+    bootstrapCheckTimer = 0;
+    start();
+  }, BOOTSTRAP_CHECK_DELAY_MS);
 }
 
 function scheduleBootstrapObserver(): void {
@@ -77,21 +84,33 @@ function scheduleBootstrapObserver(): void {
   const observeRoot = document.body ?? document.documentElement;
   if (!observeRoot) return;
 
+  // The SIN context can render late, so keep observing until the app starts or the page unloads.
   bootstrapObserver = new MutationObserver(() => {
-    start();
+    scheduleBootstrapCheck();
   });
 
   bootstrapObserver.observe(observeRoot, {
     childList: true,
     subtree: true
   });
+}
 
-  bootstrapCleanupTimer = window.setTimeout(() => {
-    cleanupBootstrapObserver();
-  }, BOOTSTRAP_OBSERVER_TIMEOUT_MS);
+// Publishes an instance only after init succeeds, so a failed start never leaves a half-running one registered.
+function initOrDestroy<T extends { init(): void; destroy(): void }>(instance: T): T {
+  try {
+    instance.init();
+    return instance;
+  } catch (error) {
+    instance.destroy();
+    throw error;
+  }
 }
 
 function start(): void {
+  if (window.location.protocol === 'https:' && isSupportedItemPath(window.location.pathname)) {
+    if (!unspscQuickFill) unspscQuickFill = initOrDestroy(new UnspscQuickFillApp());
+    if (!ncmAssist) ncmAssist = initOrDestroy(new NcmAssistApp());
+  }
   if (app) return;
   if (!shouldBootstrapSinSidebar()) {
     scheduleBootstrapObserver();
@@ -99,10 +118,7 @@ function start(): void {
   }
 
   cleanupBootstrapObserver();
-  app = new SinSidebarApp();
-  app.init();
-  unspscQuickFill = new UnspscQuickFillApp();
-  unspscQuickFill.init();
+  app = initOrDestroy(new SinSidebarApp());
 }
 
 syncAlwaysOpenMenu();
@@ -113,13 +129,36 @@ if (document.readyState === 'loading') {
   start();
 }
 
-globalThis.addEventListener('storage', handleStorageEvent);
-globalThis.addEventListener(SETTINGS_CHANGED_EVENT, handleSettingsChanged as EventListener);
-globalThis.addEventListener('beforeunload', () => {
+function bindSettingsEvents(): void {
+  globalThis.addEventListener('storage', handleStorageEvent);
+  globalThis.addEventListener(SETTINGS_CHANGED_EVENT, handleSettingsChanged as EventListener);
+}
+
+function handlePageHide(event: Event): void {
   globalThis.removeEventListener('storage', handleStorageEvent);
   globalThis.removeEventListener(SETTINGS_CHANGED_EVENT, handleSettingsChanged as EventListener);
+  document.removeEventListener('DOMContentLoaded', start);
   cleanupBootstrapObserver();
   unregisterAlwaysOpenMenu();
   unspscQuickFill?.destroy();
+  ncmAssist?.destroy();
   app?.destroy();
-}, { once: true });
+  unspscQuickFill = null;
+  ncmAssist = null;
+  app = null;
+  if (!(event as PageTransitionEvent).persisted) {
+    globalThis.removeEventListener('pagehide', handlePageHide);
+    globalThis.removeEventListener('pageshow', handlePageShow);
+  }
+}
+
+function handlePageShow(event: Event): void {
+  if (!(event as PageTransitionEvent).persisted) return;
+  bindSettingsEvents();
+  syncAlwaysOpenMenu();
+  start();
+}
+
+bindSettingsEvents();
+globalThis.addEventListener('pagehide', handlePageHide);
+globalThis.addEventListener('pageshow', handlePageShow);

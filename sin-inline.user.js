@@ -1,10 +1,10 @@
 // ==UserScript==
 // @name         KM Acompanhamento
 // @namespace    http://tampermonkey.net/
-// @version      1.0.24
+// @version      1.0.25
 // @author       Ysrael Xavier
-// @description  Exibe o KM Acompanhamento inline e agiliza o preenchimento UNSPSC no Klassmatt.
-// @downloadURL  https://ysraestudos.github.io/Acompanhamento/releases/1.0.24/sin-inline.user.js
+// @description  Exibe o KM Acompanhamento inline, agiliza o preenchimento UNSPSC e organiza a classificação NCM no Klassmatt.
+// @downloadURL  https://ysraestudos.github.io/Acompanhamento/releases/1.0.25/sin-inline.user.js
 // @updateURL    https://ysraestudos.github.io/Acompanhamento/sin-inline.meta.js
 // @match        https://*.klassmatt.com.br/*SIN_Item_Edita.aspx*
 // @match        https://*.klassmatt.com.br/*ITEM_Edita.aspx*
@@ -61,12 +61,15 @@
 		if (!hasProperty(error, "name")) return void 0;
 		return typeof error.name === "string" ? error.name : void 0;
 	}
+	function isAbortError(error) {
+		return getHttpErrorName(error) === "AbortError";
+	}
 	function createUnknownHttpError(cause) {
-		return new HttpRequestError(HTTP_ERROR_CODES.UNKNOWN, "Falha ao buscar ou interpretar o historico.", { cause });
+		return new HttpRequestError(HTTP_ERROR_CODES.UNKNOWN, "Falha ao buscar ou interpretar o histórico.", { cause });
 	}
 	var HTTP_TIMEOUT_MS = 3e4;
 	function extractCharsetContentType(contentType = "") {
-		const match = String(contentType || "").match(/charset\s*=\s*["']?([^;"'\s]+)/i);
+		const match = contentType.match(/charset\s*=\s*["']?([^;"'\s]+)/i);
 		return match?.[1] ? match[1].trim().toLowerCase() : "";
 	}
 	function extractCharsetMeta(bytes) {
@@ -81,15 +84,22 @@
 		return "";
 	}
 	function normalizeCharsetLabel(charset = "") {
-		const value = String(charset || "").toLowerCase();
+		const value = charset.toLowerCase();
 		if (!value) return "";
 		if (value === "latin1") return "iso-8859-1";
 		if (value === "cp1252" || value === "windows1252") return "windows-1252";
 		return value;
 	}
+	function isSupportedCharset(charset) {
+		try {
+			return Boolean(new TextDecoder(charset));
+		} catch {
+			return false;
+		}
+	}
 	function decodedTextScore(value = "") {
 		const invalid = (value.match(/\uFFFD/g) || []).length;
-		const mojibake = (value.match(/Ã.|Â.|â€|â€œ|â€/g) || []).length;
+		const mojibake = (value.match(/Ã[\u0080-¿]|Â[\u0080-¿]|â€/g) || []).length;
 		return invalid * 10 + mojibake;
 	}
 	function decodeWithCharset(bytes, charset) {
@@ -99,6 +109,13 @@
 				text,
 				score: decodedTextScore(text)
 			};
+		} catch {
+			return null;
+		}
+	}
+	function decodeStrictUtf8(bytes) {
+		try {
+			return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
 		} catch {
 			return null;
 		}
@@ -113,7 +130,11 @@
 			"utf-8",
 			"windows-1252",
 			"iso-8859-1"
-		].filter(Boolean)));
+		].filter((charset) => charset && isSupportedCharset(charset))));
+		if (primaryCharset === "utf-8") {
+			const strict = decodeStrictUtf8(bytes);
+			if (strict !== null) return strict;
+		}
 		const primary = decodeWithCharset(bytes, primaryCharset);
 		if (!primary) return new TextDecoder("utf-8", { fatal: false }).decode(bytes);
 		if (primary.score === 0 || fallbacks.length === 0) return primary.text;
@@ -137,7 +158,7 @@
 			const idMatch = descriptionText?.match(/\bID:\s*(\S+)/i);
 			return {
 				isError: true,
-				errorMessage: descriptionText ? descriptionText.slice(0, 500) : "Pagina de erro do Klassmatt.",
+				errorMessage: descriptionText ? descriptionText.slice(0, 500) : "Página de erro do Klassmatt.",
 				errorId: idMatch?.[1] || null
 			};
 		}
@@ -156,9 +177,6 @@
 			errorId: null
 		};
 	}
-	function isAbortError$2(error) {
-		return getHttpErrorName(error) === "AbortError";
-	}
 	function isHtmlContentType(contentType) {
 		if (!contentType) return true;
 		return /text\/html|application\/xhtml/i.test(contentType);
@@ -166,14 +184,14 @@
 	function resolveAbsoluteUrl(rawUrl, fallbackUrl) {
 		return new URL(rawUrl || fallbackUrl, fallbackUrl);
 	}
-	function getAbortError() {
+	function createAbortError() {
 		return new HttpRequestError(HTTP_ERROR_CODES.ABORTED, "The operation was aborted.", { name: "AbortError" });
 	}
-	function getTimeoutError() {
-		return new HttpRequestError(HTTP_ERROR_CODES.TIMEOUT, "Timeout ao carregar o historico.", { name: "TimeoutError" });
+	function createTimeoutError() {
+		return new HttpRequestError(HTTP_ERROR_CODES.TIMEOUT, "Timeout ao carregar o histórico.", { name: "TimeoutError" });
 	}
-	function getNetworkError(cause) {
-		return new HttpRequestError(HTTP_ERROR_CODES.NETWORK, "Falha de conexao com o servidor.", { cause });
+	function createNetworkError(cause) {
+		return new HttpRequestError(HTTP_ERROR_CODES.NETWORK, "Falha de conexão com o servidor.", { cause });
 	}
 	function parseTampermonkeyHeaders(rawHeaders = "") {
 		const headers = new Headers();
@@ -185,12 +203,11 @@
 		return headers;
 	}
 	function fetchWithTampermonkey(requestedUrl, signal) {
-		if (signal?.aborted) return Promise.reject(signal.reason ?? getAbortError());
-		if (typeof GM_xmlhttpRequest !== "function") return Promise.reject(getNetworkError());
+		if (signal?.aborted) return Promise.reject(signal.reason ?? createAbortError());
+		if (typeof GM_xmlhttpRequest !== "function") return Promise.reject(createNetworkError());
 		return new Promise((resolve, reject) => {
 			let settled = false;
 			let request = null;
-			let handleAbort = () => void 0;
 			const cleanup = () => {
 				signal?.removeEventListener("abort", handleAbort);
 			};
@@ -200,11 +217,11 @@
 				cleanup();
 				callback();
 			};
-			handleAbort = () => {
+			function handleAbort() {
 				if (settled) return;
 				request?.abort();
-				settle(() => reject(signal?.reason ?? getAbortError()));
-			};
+				settle(() => reject(signal?.reason ?? createAbortError()));
+			}
 			signal?.addEventListener("abort", handleAbort, { once: true });
 			try {
 				request = GM_xmlhttpRequest({
@@ -229,13 +246,13 @@
 							}
 						});
 					},
-					onerror: () => settle(() => reject(getNetworkError())),
-					ontimeout: () => settle(() => reject(getTimeoutError())),
-					onabort: () => settle(() => reject(getAbortError()))
+					onerror: () => settle(() => reject(createNetworkError())),
+					ontimeout: () => settle(() => reject(createTimeoutError())),
+					onabort: () => settle(() => reject(createAbortError()))
 				});
 				if (signal?.aborted) handleAbort();
 			} catch (error) {
-				settle(() => reject(error instanceof TypeError ? getNetworkError(error) : error));
+				settle(() => reject(error instanceof TypeError ? createNetworkError(error) : error));
 			}
 		});
 	}
@@ -253,10 +270,10 @@
 			};
 		} catch (error) {
 			if (signal?.aborted) throw signal.reason;
-			if (isAbortError$2(error)) throw error;
-			const pageOrigin = new URL(window.location.href).origin;
+			if (isAbortError(error)) throw error;
 			if (!(error instanceof TypeError)) throw error;
-			if (requestedUrl.origin !== pageOrigin) throw getNetworkError(error);
+			const pageOrigin = new URL(window.location.href).origin;
+			if (requestedUrl.origin !== pageOrigin) throw createNetworkError(error);
 			return fetchWithTampermonkey(requestedUrl, signal);
 		}
 	}
@@ -276,13 +293,13 @@
 				contentType
 			};
 		} catch (error) {
-			if (isAbortError$2(error)) throw error;
-			if (error instanceof TypeError) throw getNetworkError(error);
+			if (isAbortError(error)) throw error;
+			if (error instanceof TypeError) throw createNetworkError(error);
 			throw error instanceof Error ? error : createUnknownHttpError(error);
 		}
 	}
 	async function fetchHtml(url, signal) {
-		if (signal?.aborted) throw getAbortError();
+		if (signal?.aborted) throw createAbortError();
 		const requestedUrl = resolveAbsoluteUrl(url, window.location.href);
 		const controller = new AbortController();
 		let rejectDeadline;
@@ -294,8 +311,8 @@
 			rejectDeadline(error);
 			controller.abort(error);
 		};
-		const handleAbort = () => cancel(getAbortError());
-		const timeout = window.setTimeout(() => cancel(getTimeoutError()), HTTP_TIMEOUT_MS);
+		const handleAbort = () => cancel(createAbortError());
+		const timeout = window.setTimeout(() => cancel(createTimeoutError()), HTTP_TIMEOUT_MS);
 		signal?.addEventListener("abort", handleAbort, { once: true });
 		try {
 			return await Promise.race([readHtml(requestedUrl, controller.signal), deadline]);
@@ -305,7 +322,7 @@
 		}
 	}
 	function normalizeSpaces(value) {
-		return String(value ?? "").replace(/\u00a0/g, " ").replace(/\s+/g, " ").trim();
+		return String(value ?? "").replace(/\s+/g, " ").trim();
 	}
 	function stripDiacritics(value) {
 		return String(value ?? "").normalize("NFD").replace(/[\u0300-\u036f]/g, "");
@@ -313,12 +330,14 @@
 	function normalizeTextNoAccent(value) {
 		return normalizeSpaces(stripDiacritics(value)).toLowerCase();
 	}
-	function getParamInsensitive(url, name) {
+	function splitTrailingChars(value, chars) {
+		let end = value.length;
+		while (end > 0 && chars.includes(value[end - 1])) end--;
+		return [value.slice(0, end), value.slice(end)];
+	}
+	function getSearchParamInsensitive(url, name) {
 		const expected = name.toLowerCase();
-		for (const [key, value] of url.searchParams.entries()) {
-			if (key.toLowerCase() !== expected) continue;
-			return normalizeSpaces(value) || null;
-		}
+		for (const [key, value] of url.searchParams) if (key.toLowerCase() === expected) return normalizeSpaces(value) || null;
 		return null;
 	}
 	function buildFingerprint(url, source, id, somenteLeitura, k) {
@@ -343,10 +362,10 @@
 			const absolute = new URL(input, base);
 			if (!/\/Historico\.aspx$/i.test(absolute.pathname)) return null;
 			if (absolute.origin !== base.origin) return null;
-			const source = getParamInsensitive(absolute, "source");
-			const id = getParamInsensitive(absolute, "Id");
-			const somenteLeitura = getParamInsensitive(absolute, "SomenteLeitura");
-			const k = getParamInsensitive(absolute, "k");
+			const source = getSearchParamInsensitive(absolute, "source");
+			const id = getSearchParamInsensitive(absolute, "Id");
+			const somenteLeitura = getSearchParamInsensitive(absolute, "SomenteLeitura");
+			const k = getSearchParamInsensitive(absolute, "k");
 			return {
 				absoluteUrl: absolute.toString(),
 				origin: absolute.origin,
@@ -380,14 +399,14 @@
 	function validateHistoryIdentity(expected, actual) {
 		const reasons = [];
 		if (!expected) {
-			reasons.push("O contexto atual nao expoe um link nativo confiavel para o acompanhamento.");
+			reasons.push("O contexto atual não expõe um link nativo confiável para o acompanhamento.");
 			return {
 				isValid: false,
 				reasons
 			};
 		}
 		if (!actual) {
-			reasons.push("A resposta do historico nao trouxe um form[action] validavel para conferenca.");
+			reasons.push("A resposta do histórico não trouxe um form[action] validável para conferência.");
 			return {
 				isValid: false,
 				reasons
@@ -395,19 +414,22 @@
 		}
 		if (expected.pathname.toLowerCase() !== actual.pathname.toLowerCase()) reasons.push(`Caminho inesperado no retorno: esperado ${expected.pathname}, recebido ${actual.pathname}.`);
 		if (expected.origin.toLowerCase() !== actual.origin.toLowerCase()) reasons.push(`Origem divergente: esperado ${expected.origin}, recebido ${actual.origin}.`);
-		if (!actual.id) reasons.push("A resposta do historico nao informa o Id da SIN no form[action].");
-		else if (!expected.id) reasons.push("O link nativo do acompanhamento nao informa o Id da SIN.");
+		if (!actual.id) reasons.push("A resposta do histórico não informa o Id da SIN no form[action].");
+		else if (!expected.id) reasons.push("O link nativo do acompanhamento não informa o Id da SIN.");
 		else if (expected.id !== actual.id) reasons.push(`Id divergente: esperado ${expected.id}, recebido ${actual.id}.`);
-		if (expected.source && !actual.source) reasons.push(`A resposta do historico nao informa source=${expected.source}.`);
+		if (expected.source && !actual.source) reasons.push(`A resposta do histórico não informa source=${expected.source}.`);
 		else if (expected.source && actual.source && expected.source.toLowerCase() !== actual.source.toLowerCase()) reasons.push(`Source divergente: esperado ${expected.source}, recebido ${actual.source}.`);
-		if (expected.somenteLeitura && !actual.somenteLeitura) reasons.push(`A resposta do historico nao informa SomenteLeitura=${expected.somenteLeitura}.`);
+		if (expected.somenteLeitura && !actual.somenteLeitura) reasons.push(`A resposta do histórico não informa SomenteLeitura=${expected.somenteLeitura}.`);
 		else if (expected.somenteLeitura && actual.somenteLeitura && expected.somenteLeitura !== actual.somenteLeitura) reasons.push(`SomenteLeitura divergente: esperado ${expected.somenteLeitura}, recebido ${actual.somenteLeitura}.`);
-		if (expected.k && !actual.k) reasons.push("A resposta do historico perdeu o parametro de seguranca k.");
-		else if (expected.k && actual.k && expected.k !== actual.k) reasons.push("O parametro de seguranca k retornou diferente do link nativo.");
+		if (expected.k && !actual.k) reasons.push("A resposta do histórico perdeu o parâmetro de segurança k.");
+		else if (expected.k && actual.k && expected.k !== actual.k) reasons.push("O parâmetro de segurança k retornou diferente do link nativo.");
 		return {
 			isValid: reasons.length === 0,
 			reasons
 		};
+	}
+	function getSafeHistoryUrl(rawUrl) {
+		return extractHistoryIdentityFromUrl(rawUrl)?.absoluteUrl || null;
 	}
 	var VALID_NCM_PREFIXES = [
 		"0101",
@@ -1790,8 +1812,8 @@
 	var YELLOW_STYLE_PATTERNS = [
 		/\byellow\b/i,
 		/#(?:ffff00|ff0)\b/i,
-		/rgb\s*\(\s*255\s*[, ]\s*255\s*[, ]\s*0\s*\)/i,
-		/rgba\s*\(\s*255\s*[, ]\s*255\s*[, ]\s*0\s*[,/]\s*(?:1|1(?:\.0+)?)\s*\)/i,
+		/rgb\s*\(\s*255(?:\s*,\s*|\s+)255(?:\s*,\s*|\s+)0\s*\)/i,
+		/rgba\s*\(\s*255(?:\s*,\s*|\s+)255(?:\s*,\s*|\s+)0\s*[,/]\s*1(?:\.0+)?\s*\)/i,
 		/darkreader-[^"' ;]*ffff00/i,
 		/#fff7bf\b/i,
 		/#e6d665\b/i,
@@ -1804,12 +1826,12 @@
 	}
 	function isValidNcmCandidate(value) {
 		const digits = normalizeCodeDigits(value);
-		if (digits.length < 8) return false;
+		if (digits.length !== 8) return false;
 		return VALID_NCM_PREFIX_SET.has(digits.slice(0, 4));
 	}
 	function isValidNbsCandidate(value) {
 		const digits = normalizeCodeDigits(value);
-		if (digits.length < 9) return false;
+		if (digits.length !== 9) return false;
 		if (digits[0] !== "1") return false;
 		return VALID_NBS_PREFIX_SET.has(digits.slice(0, 5));
 	}
@@ -1818,7 +1840,7 @@
 		return /ca\s*#$/i.test(before);
 	}
 	function detectStage(description) {
-		const match = description.match(/Solicita[cç][aã]o enviada para\s+(.+)$/i) || description.match(/Solicita.*o enviada para\s+(.+)$/i);
+		const match = description.match(/Solicita[cç][aã]o enviada para\s(.+)$/i);
 		return match?.[1] ? normalizeSpaces(match[1]).toUpperCase() : null;
 	}
 	function detectAttentionMatches(description, yellowComments) {
@@ -1827,9 +1849,13 @@
 		const rawCombined = normalizeSpaces(combined);
 		const matches = new Set();
 		for (const match of normalizedCombined.matchAll(/\blei\b/g)) matches.add(match[0].toUpperCase());
-		for (const match of rawCombined.matchAll(/(ncm|nbs)?\s*[:=.-]?\s*(\d[\d.\s/-]{6,}\d)/gi)) {
-			const rawCode = normalizeSpaces(match[2]);
+		for (const match of rawCombined.matchAll(/(ncm|nbs)?\s*(?:[:=.-]\s*)?(\d[\d.\s/-]{6,})/gi)) {
+			const [candidate] = splitTrailingChars(match[2], ". /-");
+			if (candidate.length < 8) continue;
+			const rawCode = normalizeSpaces(candidate);
 			const label = normalizeSpaces(match[1] || "").toUpperCase();
+			if (/^\d{2}\/\d{2}\/\d{4}$/.test(rawCode)) continue;
+			if (!label && !/^(?:\d{8}|\d{4}\.\d{2}\.\d{2})$/.test(rawCode)) continue;
 			const codeIndex = match.index === void 0 ? -1 : match.index + match[0].indexOf(match[2]);
 			if (!label && codeIndex >= 0 && hasCaseReferencePrefix(rawCombined, codeIndex)) continue;
 			if (label === "NBS") {
@@ -1940,10 +1966,10 @@
 			timeline,
 			summary: baseSummary,
 			detectedItemIds,
-			diagnostic: `O historico da SIN menciona outros itens, mas nao confirmou o item ${normalizedItemId} com seguranca.`
+			diagnostic: `O histórico da SIN menciona outros itens, mas não confirmou o item ${normalizedItemId} com segurança.`
 		};
 		const nearestItemIdsByIndex = resolveNearestItemIds(markers, timeline.length);
-		const bestSegment = timeline.filter((event, index) => {
+		const bestSegment = timeline.filter((_, index) => {
 			const resolvedNearestItemIds = nearestItemIdsByIndex[index] || [];
 			if (resolvedNearestItemIds.length !== 1) return false;
 			return resolvedNearestItemIds[0] === normalizedItemId;
@@ -1959,12 +1985,22 @@
 			timeline: bestSegment,
 			summary: buildTimelineSummary(bestSegment),
 			detectedItemIds,
-			diagnostic: `Historico da SIN filtrado para ${describeDetectedItemIds(detectedItemIds, normalizedItemId)}.`
+			diagnostic: `Histórico da SIN filtrado para ${describeDetectedItemIds(detectedItemIds, normalizedItemId)}.`
 		};
+	}
+	var BACKGROUND_STYLE_PROPERTY = /^(?:background(?:-color|-image)?|--darkreader-inline-bg[\w-]*)$/i;
+	function getBackgroundStyleValues(style) {
+		const values = [];
+		for (const declaration of style.split(";")) {
+			const separator = declaration.indexOf(":");
+			if (separator <= 0) continue;
+			if (BACKGROUND_STYLE_PROPERTY.test(declaration.slice(0, separator).trim())) values.push(declaration.slice(separator + 1));
+		}
+		return values;
 	}
 	function getStyleSources(element) {
 		return [
-			element.getAttribute("style") || "",
+			...getBackgroundStyleValues(element.getAttribute("style") || ""),
 			element.getAttribute("data-darkreader-inline-bgcolor") || "",
 			element.getAttribute("data-darkreader-inline-bg") || "",
 			element.getAttribute("data-darkreader-inline-bgimage") || ""
@@ -1980,22 +2016,29 @@
 		if (node instanceof Element) return Boolean(normalizeSpaces(node.textContent || ""));
 		return false;
 	}
-	function getPreviousSignificantNode(nodes, index) {
-		for (let cursor = index - 1; cursor >= 0; cursor--) if (isSignificantNode(nodes[cursor])) return nodes[cursor];
-		return null;
+	function hasContentText(node) {
+		if (node instanceof HTMLBRElement) return false;
+		if (node.nodeType === Node.TEXT_NODE) return Boolean(normalizeSpaces(node.textContent || ""));
+		return node instanceof Element && Boolean(normalizeSpaces(node.textContent || ""));
 	}
-	function getNextSignificantNode(nodes, index) {
-		for (let cursor = index + 1; cursor < nodes.length; cursor++) if (isSignificantNode(nodes[cursor])) return nodes[cursor];
-		return null;
-	}
-	function hasLeadContent(nodes, index) {
-		for (let cursor = 0; cursor < index; cursor++) {
-			const node = nodes[cursor];
-			if (node instanceof HTMLBRElement) continue;
-			if (node.nodeType === Node.TEXT_NODE && normalizeSpaces(node.textContent || "")) return true;
-			if (node instanceof Element && normalizeSpaces(node.textContent || "")) return true;
+	function indexNeighbours(nodes) {
+		const previous = [];
+		let lastSignificant = null;
+		for (const node of nodes) {
+			previous.push(lastSignificant);
+			if (isSignificantNode(node)) lastSignificant = node;
 		}
-		return false;
+		const next = nodes.map(() => null);
+		let upcomingSignificant = null;
+		for (let index = nodes.length - 1; index >= 0; index--) {
+			next[index] = upcomingSignificant;
+			if (isSignificantNode(nodes[index])) upcomingSignificant = nodes[index];
+		}
+		return {
+			previous,
+			next,
+			firstContentIndex: nodes.findIndex((node) => hasContentText(node))
+		};
 	}
 	function getTopLevelYellowHighlights(root) {
 		const highlights = Array.from(root.querySelectorAll("*")).filter((element) => {
@@ -2026,7 +2069,7 @@
 			descricao: "",
 			descricaoHtml: "",
 			yellowComments: [],
-			warnings: ["Evento sem span#lblDescricao; nenhuma descricao foi extraida."],
+			warnings: ["Evento sem span#lblDescricao; nenhuma descricao foi extraída."],
 			anomalyCount: 1
 		};
 		const clone = descriptionEl.cloneNode(true);
@@ -2035,6 +2078,7 @@
 		const yellowComments = [];
 		const warnings = [];
 		let anomalyCount = 0;
+		const neighbours = indexNeighbours(nodes);
 		for (let index = 0; index < nodes.length; index++) {
 			const node = nodes[index];
 			if (!(node instanceof Element) || node instanceof HTMLBRElement) continue;
@@ -2042,12 +2086,12 @@
 			if (!container) continue;
 			const noteText = normalizeSpaces(container.textContent || "");
 			if (!noteText) continue;
-			const previous = getPreviousSignificantNode(nodes, index);
-			const next = getNextSignificantNode(nodes, index);
+			const previous = neighbours.previous[index];
+			const next = neighbours.next[index];
 			const hasBreakBefore = previous instanceof HTMLBRElement;
 			const isTail = next === null;
-			const isOnlyContent = previous === null && next === null && !hasLeadContent(nodes, index);
-			if (hasBreakBefore || isTail && hasLeadContent(nodes, index) || isOnlyContent) {
+			const hasLead = neighbours.firstContentIndex !== -1 && neighbours.firstContentIndex < index;
+			if (hasBreakBefore || isTail && hasLead || previous === null && next === null && !hasLead) {
 				acceptedNotes.push(container);
 				yellowComments.push(noteText);
 				continue;
@@ -2059,7 +2103,7 @@
 			return !acceptedNotes.some((accepted) => accepted === highlight || accepted.contains(highlight));
 		});
 		if (unmatchedHighlights.length > 0) {
-			warnings.push("Foram encontrados destaques com fundo colorido fora do padrao seguro de comentario amarelo.");
+			warnings.push("Foram encontrados destaques com fundo colorido fora do padrão seguro de comentário amarelo.");
 			anomalyCount += unmatchedHighlights.length;
 		}
 		removeAcceptedNotes(clone, acceptedNotes);
@@ -2093,12 +2137,7 @@
 		}
 		return {
 			timeline,
-			summary: buildTimelineSummary(timeline),
-			warnings: [],
-			confidence: "low",
-			documentIdentity: null,
-			anomalyCount: 0,
-			parserKind: "strict"
+			summary: buildTimelineSummary(timeline)
 		};
 	}
 	function finalizeParse(doc, build, baseUrl = window.location.href) {
@@ -2107,39 +2146,43 @@
 		const warnings = [...build.warnings];
 		let anomalyCount = build.anomalyCount;
 		if (!documentIdentity?.id) {
-			warnings.push("O historico retornado nao expôs um form[action] confiavel com Id da SIN.");
+			warnings.push("O histórico retornado não expôs um form[action] confiável com Id da SIN.");
 			anomalyCount++;
 		}
 		return {
 			...base,
 			warnings: dedupeStrings(warnings),
-			confidence: build.parserKind === "strict" && anomalyCount === 0 ? "high" : "low",
+			confidence: anomalyCount === 0 ? "high" : "low",
 			documentIdentity,
-			anomalyCount,
-			parserKind: build.parserKind
+			anomalyCount
 		};
 	}
 	function parseHistoryStrictBuild(doc) {
 		const events = [];
 		const warnings = [];
 		let anomalyCount = 0;
-		for (const fieldset of doc.querySelectorAll("fieldset.hist-fieldset")) {
+		const fieldsets = doc.querySelectorAll("fieldset.hist-fieldset");
+		if (fieldsets.length === 0) {
+			warnings.push("O documento não contém a estrutura reconhecida fieldset.hist-fieldset.");
+			anomalyCount++;
+		}
+		for (const fieldset of fieldsets) {
 			const dia = normalizeSpaces(fieldset.querySelector("legend.hist-legend")?.textContent || "");
 			if (!dia) {
-				warnings.push("Um fieldset do historico nao possui legend.hist-legend identificavel.");
+				warnings.push("Um fieldset do histórico não possui legend.hist-legend identificável.");
 				anomalyCount++;
 			}
 			let currentUser = null;
 			for (const row of fieldset.querySelectorAll(".row")) {
 				if (!row.classList.contains("result")) {
 					const userLink = row.querySelector("a#hlinkUsuario, a[href*=\"USUARIO_show\"]");
-					if (userLink) currentUser = normalizeSpaces(userLink.textContent || "").replace(/\*+$/, "");
+					if (userLink) currentUser = splitTrailingChars(normalizeSpaces(userLink.textContent || ""), "*")[0];
 					continue;
 				}
 				const hour = normalizeSpaces(row.querySelector("span[id=\"lblHora\"]")?.textContent || "");
 				const descriptionEl = row.querySelector("span[id=\"lblDescricao\"]");
 				if (!hour) {
-					warnings.push(`Evento do historico sem hora identificavel em ${dia || "dia desconhecido"}.`);
+					warnings.push(`Evento do histórico sem hora identificável em ${dia || "dia desconhecido"}.`);
 					anomalyCount++;
 				}
 				const extracted = extractYellowNotes(descriptionEl instanceof HTMLElement ? descriptionEl : null);
@@ -2159,20 +2202,14 @@
 		return {
 			events,
 			warnings,
-			anomalyCount,
-			parserKind: "strict"
+			anomalyCount
 		};
 	}
 	function parseHistoryStrict(doc, baseUrl = window.location.href) {
 		return finalizeParse(doc, parseHistoryStrictBuild(doc), baseUrl);
 	}
 	var MAX_HISTORY_CACHE_ENTRIES = 5;
-	function isAbortError$1(error) {
-		return getHttpErrorName(error) === "AbortError";
-	}
-	function getSafeHistoryUrl$1(rawUrl) {
-		return extractHistoryIdentityFromUrl(rawUrl)?.absoluteUrl || null;
-	}
+	var HISTORY_CACHE_VALIDITY_MS = 5e3;
 	function buildBlockedDiagnostic(title, reasons, expectedIdentity, actualIdentity) {
 		return [
 			title,
@@ -2181,44 +2218,134 @@
 			actualIdentity ? `Retornado: ${formatHistoryIdentity(actualIdentity)}.` : ""
 		].filter(Boolean).join(" ");
 	}
-	function classifyErrorForUser(error, wasRedirected = false) {
+	function classifyErrorForUser(error) {
 		const code = getHttpErrorCode(error);
 		const name = getHttpErrorName(error);
 		const status = getHttpErrorStatus(error);
 		if (code === HTTP_ERROR_CODES.HTTP_STATUS || status !== void 0) {
 			if (status === 401 || status === 403) return {
-				diagnostic: "O Klassmatt recusou o acesso ao historico.",
-				actionHint: "Recarregue a pagina (F5) para renovar a sessao."
+				diagnostic: "O Klassmatt recusou o acesso ao histórico.",
+				actionHint: "Recarregue a página (F5) para renovar a sessão."
 			};
 			if (status !== void 0 && status >= 500 && status <= 599) return {
 				diagnostic: "O servidor do Klassmatt retornou um erro interno.",
-				actionHint: "Recarregue a pagina (F5) ou feche e abra o painel novamente quando quiser tentar."
+				actionHint: "Recarregue a página (F5) ou feche e abra o painel novamente quando quiser tentar."
 			};
 		}
 		if (code === HTTP_ERROR_CODES.NETWORK) return {
-			diagnostic: "Falha de conexao com o servidor.",
-			actionHint: "Verifique sua rede e, depois, reabra o painel ou recarregue a pagina (F5)."
+			diagnostic: "Falha de conexão com o servidor.",
+			actionHint: "Verifique sua rede e, depois, reabra o painel ou recarregue a página (F5)."
 		};
 		if (code === HTTP_ERROR_CODES.TIMEOUT || !code && name === "TimeoutError") return {
 			diagnostic: "O servidor demorou demais para responder.",
 			actionHint: "Feche e abra o painel novamente para tentar de novo."
 		};
 		if (code === HTTP_ERROR_CODES.CONTENT_TYPE) return {
-			diagnostic: "O servidor retornou um conteudo inesperado (nao HTML).",
-			actionHint: "Use o botao Ver inline para abrir uma visualizacao segura do historico."
+			diagnostic: "O servidor retornou um conteúdo inesperado (não HTML).",
+			actionHint: "Use o botão Ver inline para abrir uma visualização segura do histórico."
 		};
 		if (code === HTTP_ERROR_CODES.ORIGIN_BLOCKED) return {
 			diagnostic: "O carregamento foi bloqueado porque o servidor tentou responder por uma origem inesperada.",
-			actionHint: "Recarregue a pagina (F5) e confirme se o link nativo do historico ainda aponta para o Klassmatt."
-		};
-		if (wasRedirected) return {
-			diagnostic: "O Klassmatt redirecionou a solicitacao para outra pagina.",
-			actionHint: "A sessao pode ter expirado. Recarregue a pagina (F5)."
+			actionHint: "Recarregue a página (F5) e confirme se o link nativo do histórico ainda aponta para o Klassmatt."
 		};
 		return {
-			diagnostic: "Falha ao buscar ou interpretar o historico.",
+			diagnostic: "Falha ao buscar ou interpretar o histórico.",
 			actionHint: "Feche e abra o painel novamente para tentar de novo."
 		};
+	}
+	function resolveFailureMode(error) {
+		const code = getHttpErrorCode(error);
+		const status = getHttpErrorStatus(error);
+		if (code === HTTP_ERROR_CODES.ORIGIN_BLOCKED) return "blocked";
+		if (status === 401 || status === 403) return "session-error";
+		return "iframe";
+	}
+	function buildBlockedResult(snapshot, details) {
+		return {
+			...snapshot,
+			...details,
+			mode: "blocked",
+			timeline: []
+		};
+	}
+	function classifyRedirect(fetchResult) {
+		const responsePath = new URL(fetchResult.responseUrl, window.location.href).pathname;
+		if (!fetchResult.wasRedirected || /\/Historico\.aspx$/i.test(responsePath)) return null;
+		return {
+			mode: "session-error",
+			timeline: [],
+			diagnostic: /\/(?:Erro|Login|default)\.aspx$/i.test(responsePath) ? "O Klassmatt redirecionou para uma página de erro ou login." : "O servidor redirecionou para uma página inesperada.",
+			actionHint: "A sessão pode ter expirado. Recarregue a página (F5)."
+		};
+	}
+	function classifyErrorPage(doc) {
+		const errorCheck = detectKlassmattErrorPage(doc);
+		if (!errorCheck.isError) return null;
+		return {
+			mode: "session-error",
+			timeline: [],
+			diagnostic: /ACESSO\s+N[ÃA]O\s+AUTORIZADO/i.test(errorCheck.errorMessage || "") ? "Acesso não autorizado ao histórico." : "O Klassmatt retornou uma página de erro.",
+			actionHint: "Recarregue a página (F5) ou feche e abra o painel novamente quando quiser tentar de novo."
+		};
+	}
+	function classifyParsedHistory(context, parsed, snapshot) {
+		const identityValidation = validateHistoryIdentity(context.historyIdentity, parsed.documentIdentity);
+		if (!identityValidation.isValid) return buildBlockedResult(snapshot, {
+			diagnostic: buildBlockedDiagnostic("Histórico bloqueado por divergência entre o link nativo e o HTML retornado.", identityValidation.reasons, context.historyIdentity, parsed.documentIdentity || null),
+			actionHint: "Use o botão Ver inline para conferir a página nativa.",
+			warnings: [...identityValidation.reasons, ...parsed.warnings],
+			confidence: "low"
+		});
+		if (parsed.confidence !== "high") return buildBlockedResult(snapshot, {
+			diagnostic: buildBlockedDiagnostic("Histórico bloqueado por baixa confiança do parser estrito.", parsed.warnings, context.historyIdentity, parsed.documentIdentity || null),
+			actionHint: "O formato do histórico pode ter mudado. Use o botão Ver inline.",
+			warnings: parsed.warnings,
+			confidence: parsed.confidence
+		});
+		const scopedTimeline = context.itemId ? scopeTimelineToItem(parsed.timeline, context.itemId) : null;
+		if (scopedTimeline?.status === "ambiguous") return buildBlockedResult(snapshot, {
+			diagnostic: scopedTimeline.diagnostic || "O histórico não pode ser associado com segurança ao item atual.",
+			actionHint: "Use o botão Ver inline para conferir o histórico completo da SIN.",
+			warnings: [...parsed.warnings, scopedTimeline.diagnostic || ""],
+			confidence: "low"
+		});
+		return buildTimelineResult(parsed, scopedTimeline, snapshot);
+	}
+	function buildTimelineResult(parsed, scopedTimeline, snapshot) {
+		const filtered = scopedTimeline?.status === "filtered" ? scopedTimeline : null;
+		const timeline = filtered ? filtered.timeline : parsed.timeline;
+		const summary = filtered ? filtered.summary : parsed.summary;
+		if (timeline.length > 0) return {
+			mode: "parsed",
+			timeline,
+			diagnostic: filtered?.diagnostic,
+			...snapshot,
+			summary
+		};
+		return {
+			mode: "empty",
+			timeline: [],
+			diagnostic: "O popup foi carregado, mas não continha eventos reconhecíveis.",
+			actionHint: "Use o botão Ver inline para verificar.",
+			...snapshot,
+			summary
+		};
+	}
+	function classifyHistoryResponse(context, fetchResult) {
+		const redirect = classifyRedirect(fetchResult);
+		if (redirect) return redirect;
+		const doc = new DOMParser().parseFromString(fetchResult.html, "text/html");
+		const errorPage = classifyErrorPage(doc);
+		if (errorPage) return errorPage;
+		const parsed = parseHistoryStrict(doc, fetchResult.responseUrl);
+		return classifyParsedHistory(context, parsed, {
+			summary: parsed.summary,
+			warnings: parsed.warnings,
+			confidence: parsed.confidence,
+			documentIdentity: parsed.documentIdentity,
+			inlineHtml: fetchResult.html,
+			inlineBaseUrl: fetchResult.responseUrl
+		});
 	}
 	var HistoryRepository = class {
 		cache = new Map();
@@ -2226,139 +2353,47 @@
 		activeFetch = null;
 		activeFetchKey = null;
 		async get(context, force = false) {
-			const historyUrl = getSafeHistoryUrl$1(context.historyUrl);
+			const historyUrl = getSafeHistoryUrl(context.historyUrl);
 			if (!historyUrl) return {
 				mode: "blocked",
 				timeline: [],
-				diagnostic: "O link do historico aponta para uma origem inesperada ou nao confiavel.",
-				actionHint: "Recarregue a pagina (F5) e confirme que o link nativo da SIN esta correto."
+				diagnostic: "O link do histórico aponta para uma origem inesperada ou não confiável.",
+				actionHint: "Recarregue a página (F5) e confirme que o link nativo da SIN está correto."
 			};
+			this.purgeExpiredEntries(Date.now());
 			const cacheKey = this.getHistoryCacheKey(context);
 			if (force) {
 				this.cache.delete(cacheKey);
 				this.purgeStaleCacheEntries(context.itemId, cacheKey);
-			}
-			if (!force) {
+			} else {
 				const cached = this.cache.get(cacheKey);
-				if (cached) {
+				if (cached && cached.expiresAt > Date.now()) {
 					this.cache.delete(cacheKey);
 					this.cache.set(cacheKey, cached);
-					return cached;
+					return cached.result;
 				}
+				if (cached) this.cache.delete(cacheKey);
+				const pending = this.inflight.get(cacheKey);
+				if (pending) return pending.task;
 			}
-			if (!force && this.inflight.has(cacheKey)) return this.inflight.get(cacheKey).task;
 			if (this.activeFetch && (force || this.activeFetchKey !== cacheKey)) this.abort();
 			const controller = new AbortController();
 			this.activeFetch = controller;
 			this.activeFetchKey = cacheKey;
 			const task = (async () => {
 				try {
-					const fetchResult = await fetchHtml(historyUrl, controller.signal);
-					if (fetchResult.wasRedirected && !/Historico\.aspx/i.test(fetchResult.responseUrl)) {
-						this.cache.delete(cacheKey);
-						return {
-							mode: "session-error",
-							timeline: [],
-							diagnostic: /Erro\.aspx|Login\.aspx|default\.aspx/i.test(fetchResult.responseUrl) ? "O Klassmatt redirecionou para uma pagina de erro ou login." : "O servidor redirecionou para uma pagina inesperada.",
-							actionHint: "A sessao pode ter expirado. Recarregue a pagina (F5)."
-						};
-					}
-					const doc = new DOMParser().parseFromString(fetchResult.html, "text/html");
-					const errorCheck = detectKlassmattErrorPage(doc);
-					if (errorCheck.isError) {
-						this.cache.delete(cacheKey);
-						return {
-							mode: "session-error",
-							timeline: [],
-							diagnostic: /ACESSO\s+N[ÃA]O\s+AUTORIZADO/i.test(errorCheck.errorMessage || "") ? "Acesso nao autorizado ao historico." : "O Klassmatt retornou uma pagina de erro.",
-							actionHint: "Recarregue a pagina (F5) ou feche e abra o painel novamente quando quiser tentar de novo."
-						};
-					}
-					const parsed = parseHistoryStrict(doc, fetchResult.responseUrl);
-					const inlineBaseUrl = fetchResult.responseUrl || historyUrl;
-					const identityValidation = validateHistoryIdentity(context.historyIdentity, parsed.documentIdentity);
-					if (!identityValidation.isValid) return {
-						mode: "blocked",
-						timeline: [],
-						diagnostic: buildBlockedDiagnostic("Historico bloqueado por divergencia entre o link nativo e o HTML retornado.", identityValidation.reasons, context.historyIdentity, parsed.documentIdentity || null),
-						actionHint: "Use o botao Ver inline para conferir a pagina nativa.",
-						summary: parsed.summary,
-						warnings: [...identityValidation.reasons, ...parsed.warnings],
-						confidence: "low",
-						documentIdentity: parsed.documentIdentity,
-						inlineHtml: fetchResult.html,
-						inlineBaseUrl
-					};
-					if (parsed.confidence !== "high") return {
-						mode: "blocked",
-						timeline: [],
-						diagnostic: buildBlockedDiagnostic("Historico bloqueado por baixa confianca do parser estrito.", parsed.warnings, context.historyIdentity, parsed.documentIdentity || null),
-						actionHint: "O formato do historico pode ter mudado. Use o botao Ver inline.",
-						summary: parsed.summary,
-						warnings: parsed.warnings,
-						confidence: parsed.confidence,
-						documentIdentity: parsed.documentIdentity,
-						inlineHtml: fetchResult.html,
-						inlineBaseUrl
-					};
-					const scopedTimeline = context.itemId ? scopeTimelineToItem(parsed.timeline, context.itemId) : null;
-					if (scopedTimeline?.status === "ambiguous") return {
-						mode: "blocked",
-						timeline: [],
-						diagnostic: scopedTimeline.diagnostic || "O historico nao pode ser associado com seguranca ao item atual.",
-						actionHint: "Use o botao Ver inline para conferir o historico completo da SIN.",
-						summary: parsed.summary,
-						warnings: [...parsed.warnings, scopedTimeline.diagnostic || ""],
-						confidence: "low",
-						documentIdentity: parsed.documentIdentity,
-						inlineHtml: fetchResult.html,
-						inlineBaseUrl
-					};
-					const effectiveTimeline = scopedTimeline?.status === "filtered" ? scopedTimeline.timeline : parsed.timeline;
-					const effectiveSummary = scopedTimeline?.status === "filtered" ? scopedTimeline.summary : parsed.summary;
-					const effectiveDiagnostic = scopedTimeline?.status === "filtered" ? scopedTimeline.diagnostic : void 0;
-					const result = effectiveTimeline.length > 0 ? {
-						mode: "parsed",
-						timeline: effectiveTimeline,
-						diagnostic: effectiveDiagnostic,
-						summary: effectiveSummary,
-						warnings: parsed.warnings,
-						confidence: parsed.confidence,
-						documentIdentity: parsed.documentIdentity,
-						inlineHtml: fetchResult.html,
-						inlineBaseUrl
-					} : {
-						mode: "empty",
-						timeline: [],
-						diagnostic: "O popup foi carregado, mas nao continha eventos reconheciveis.",
-						actionHint: "Use o botao Ver inline para verificar.",
-						summary: effectiveSummary,
-						warnings: parsed.warnings,
-						confidence: parsed.confidence,
-						documentIdentity: parsed.documentIdentity,
-						inlineHtml: fetchResult.html,
-						inlineBaseUrl
-					};
+					const result = classifyHistoryResponse(context, await fetchHtml(historyUrl, controller.signal));
+					if (result.mode !== "parsed" && result.mode !== "empty") return result;
 					this.setCachedHistory(cacheKey, result);
 					this.purgeStaleCacheEntries(context.itemId, cacheKey);
 					return result;
 				} catch (error) {
-					if (isAbortError$1(error)) throw error;
-					if (getHttpErrorCode(error) === HTTP_ERROR_CODES.ORIGIN_BLOCKED) {
-						const classified = classifyErrorForUser(error);
-						return {
-							mode: "blocked",
-							timeline: [],
-							diagnostic: classified.diagnostic,
-							actionHint: classified.actionHint
-						};
-					}
+					if (isAbortError(error)) throw error;
 					const classified = classifyErrorForUser(error);
 					return {
-						mode: historyUrl ? "iframe" : "error",
+						mode: resolveFailureMode(error),
 						timeline: [],
-						diagnostic: classified.diagnostic,
-						actionHint: classified.actionHint
+						...classified
 					};
 				} finally {
 					if (this.activeFetch === controller) {
@@ -2380,16 +2415,23 @@
 			this.activeFetchKey = null;
 		}
 		getHistoryCacheKey(context) {
-			return [context.itemId || "sem-item", context.historyIdentity?.fingerprint || context.historyUrl || "sem-historico"].join("|");
+			return [context.itemId || "sem-item", context.historyIdentity?.fingerprint || context.historyUrl || "sem-histórico"].join("|");
 		}
 		setCachedHistory(cacheKey, result) {
+			this.purgeExpiredEntries(Date.now());
 			this.cache.delete(cacheKey);
-			this.cache.set(cacheKey, result);
+			this.cache.set(cacheKey, {
+				result,
+				expiresAt: Date.now() + HISTORY_CACHE_VALIDITY_MS
+			});
 			while (this.cache.size > MAX_HISTORY_CACHE_ENTRIES) {
 				const oldestKey = this.cache.keys().next().value;
 				if (oldestKey === void 0) break;
 				this.cache.delete(oldestKey);
 			}
+		}
+		purgeExpiredEntries(now) {
+			for (const [key, entry] of this.cache) if (entry.expiresAt <= now) this.cache.delete(key);
 		}
 		purgeStaleCacheEntries(itemId, keepKey) {
 			if (!itemId) return;
@@ -2397,32 +2439,71 @@
 			for (const key of this.cache.keys()) if (key.startsWith(prefix) && key !== keepKey) this.cache.delete(key);
 		}
 	};
+	var PAGE_SELECTORS = {
+		updatePanel: "#UpdatePanel1",
+		view: ".kl-view",
+		viewRoots: ".kl-view",
+		summary: "#DV_Resumo_sin",
+		summaryLabel: "#Label_infoSIN",
+		historyLinks: "#hButAcompanhamentoSIN, #hlkObs",
+		item: "#txtNumero, input[name$=\"txtNumero\"]"
+	};
+	var ASPNET_DISCOVERY_TIMEOUT_MS = 8e3;
+	var ASPNET_DISCOVERY_INTERVAL_MS = 250;
 	var subscribers = new Set();
 	var manager = null;
 	var discoveryTimer = 0;
+	var discoveryWaitsForLoad = false;
 	var notify = () => {
-		for (const subscriber of [...subscribers]) if (subscribers.has(subscriber)) subscriber();
+		for (const subscriber of [...subscribers]) {
+			if (!subscribers.has(subscriber)) continue;
+			try {
+				subscriber();
+			} catch (error) {
+				queueMicrotask(() => {
+					throw error;
+				});
+			}
+		}
 	};
-	function stopDiscovery() {
+	function attachManager() {
+		const discovered = (typeof unsafeWindow !== "undefined" ? unsafeWindow : window).Sys?.WebForms?.PageRequestManager?.getInstance?.();
+		if (!discovered) return false;
+		manager = discovered;
+		manager.add_endRequest(notify);
+		return true;
+	}
+	function stopPolling() {
 		if (discoveryTimer) window.clearInterval(discoveryTimer);
 		discoveryTimer = 0;
+	}
+	function stopDiscovery() {
+		stopPolling();
+		if (discoveryWaitsForLoad) {
+			window.removeEventListener("load", handleLoadDiscovery);
+			discoveryWaitsForLoad = false;
+		}
+	}
+	function handleLoadDiscovery() {
+		discoveryWaitsForLoad = false;
+		if (!manager && subscribers.size > 0) attachManager();
 	}
 	function subscribeAspNetEndRequest(handler) {
 		const subscriber = () => handler();
 		subscribers.add(subscriber);
 		if (!manager && !discoveryTimer) {
-			const deadline = Date.now() + 8e3;
+			const deadline = Date.now() + ASPNET_DISCOVERY_TIMEOUT_MS;
 			discoveryTimer = window.setInterval(() => {
-				if (Date.now() > deadline) {
+				if (attachManager()) {
 					stopDiscovery();
 					return;
 				}
-				const discovered = (typeof unsafeWindow !== "undefined" ? unsafeWindow : window).Sys?.WebForms?.PageRequestManager?.getInstance?.();
-				if (!discovered) return;
-				manager = discovered;
-				stopDiscovery();
-				manager.add_endRequest(notify);
-			}, 250);
+				if (Date.now() > deadline) stopPolling();
+			}, ASPNET_DISCOVERY_INTERVAL_MS);
+			if (!discoveryWaitsForLoad) {
+				window.addEventListener("load", handleLoadDiscovery, { once: true });
+				discoveryWaitsForLoad = true;
+			}
 		}
 		return () => {
 			subscribers.delete(subscriber);
@@ -2443,63 +2524,95 @@
 		alwaysOpen: false,
 		timelineMode: "yellow-only"
 	};
-	var unsavedSettings = null;
-	var storedBeforeFailure;
-	function normalizeTimelineMode(value) {
-		return value === "yellow-only" ? "yellow-only" : "all";
+	var unsavedPreference = null;
+	function normalizeTimelineMode(value, fallback) {
+		return value === "yellow-only" || value === "all" ? value : fallback;
 	}
 	function getAlwaysOpenMenuLabel(alwaysOpen) {
-		return alwaysOpen ? "Desativar acompanhamento sempre visivel" : "Ativar acompanhamento sempre visivel";
+		return alwaysOpen ? "Desativar acompanhamento sempre visível" : "Ativar acompanhamento sempre visível";
 	}
 	function getInlinePanelToggleLabel(panelOpen) {
 		return panelOpen ? "Ocultar painel" : "Mostrar painel";
 	}
-	function parseStoredSettings(raw) {
+	function readStoredRaw() {
+		return localStorage.getItem(SETTINGS_KEY);
+	}
+	function parseStoredSettings(raw, fallbackMode) {
 		const parsed = JSON.parse(raw);
 		return {
 			alwaysOpen: parsed.alwaysOpen === true,
-			timelineMode: normalizeTimelineMode(parsed.timelineMode)
+			timelineMode: normalizeTimelineMode(parsed.timelineMode, fallbackMode)
 		};
 	}
-	function loadSettings() {
+	function parseStoredSettingsOrDefault(raw) {
 		try {
-			const raw = localStorage.getItem(SETTINGS_KEY);
-			if (unsavedSettings && (storedBeforeFailure === void 0 || raw === storedBeforeFailure)) return { ...unsavedSettings };
-			unsavedSettings = null;
-			if (raw) return parseStoredSettings(raw);
+			return parseStoredSettings(raw, DEFAULT_SETTINGS.timelineMode);
+		} catch {
+			return { ...DEFAULT_SETTINGS };
+		}
+	}
+	function migrateLegacySettings() {
+		try {
 			const legacyRaw = localStorage.getItem(LEGACY_SETTINGS_KEY);
-			if (!legacyRaw) return { ...DEFAULT_SETTINGS };
+			if (!legacyRaw) return null;
 			const migratedSettings = {
-				...parseStoredSettings(legacyRaw),
+				...parseStoredSettings(legacyRaw, "all"),
 				alwaysOpen: false
 			};
 			localStorage.setItem(SETTINGS_KEY, JSON.stringify(migratedSettings));
 			return migratedSettings;
 		} catch {
-			return { ...unsavedSettings ?? DEFAULT_SETTINGS };
+			return null;
 		}
 	}
-	function saveSettings(settings) {
-		let persisted = false;
-		storedBeforeFailure = void 0;
+	function loadSettings() {
+		let stored;
 		try {
-			storedBeforeFailure = localStorage.getItem(SETTINGS_KEY);
+			stored = readStoredRaw();
+		} catch {
+			return { ...unsavedPreference?.settings ?? DEFAULT_SETTINGS };
+		}
+		if (unsavedPreference && stored === unsavedPreference.storedBeforeFailure) return { ...unsavedPreference.settings };
+		unsavedPreference = null;
+		if (stored) return parseStoredSettingsOrDefault(stored);
+		return migrateLegacySettings() ?? { ...DEFAULT_SETTINGS };
+	}
+	function saveSettings(settings) {
+		let storedBeforeWrite = null;
+		try {
+			storedBeforeWrite = readStoredRaw();
+		} catch {}
+		let persisted = false;
+		try {
 			localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
-			unsavedSettings = null;
+			unsavedPreference = null;
 			persisted = true;
 		} catch {
-			unsavedSettings = { ...settings };
+			unsavedPreference = {
+				settings: { ...settings },
+				storedBeforeFailure: storedBeforeWrite
+			};
 		}
 		globalThis.dispatchEvent(new CustomEvent(SETTINGS_CHANGED_EVENT, { detail: settings }));
 		return persisted;
 	}
+	function isHiddenElement(element) {
+		if (element.hidden || element.style.display === "none" || element.style.visibility === "hidden") return true;
+		const view = element.ownerDocument.defaultView;
+		if (!view) return false;
+		for (let node = element; node; node = node.parentElement) if (node.hidden || node.style.display === "none" || view.getComputedStyle(node).display === "none") return true;
+		return false;
+	}
+	function injectStyleOnce(id, cssText) {
+		if (document.getElementById(id)) return;
+		const style = document.createElement("style");
+		style.id = id;
+		style.textContent = cssText;
+		document.head.appendChild(style);
+	}
 	function isElementVisible(element) {
 		if (!(element instanceof HTMLElement)) return false;
-		if (element.hidden) return false;
-		const style = (element.getAttribute("style") || "").toLowerCase();
-		if (/\bdisplay\s*:\s*none\b/.test(style)) return false;
-		if (/\bvisibility\s*:\s*hidden\b/.test(style)) return false;
-		return true;
+		return !isHiddenElement(element);
 	}
 	function getCandidateScore(element, extras = {}) {
 		let score = 0;
@@ -2512,22 +2625,14 @@
 	function pickBestElement(candidates, scorer) {
 		let best = null;
 		let bestScore = Number.NEGATIVE_INFINITY;
-		candidates.forEach((candidate, index) => {
-			const score = scorer(candidate) + index / 1e3;
-			if (score >= bestScore) {
+		for (const candidate of candidates) {
+			const score = scorer(candidate);
+			if (score > bestScore) {
 				best = candidate;
 				bestScore = score;
 			}
-		});
-		return best;
-	}
-	function getSearchParamInsensitive(url, name) {
-		const expected = name.toLowerCase();
-		for (const [key, value] of url.searchParams.entries()) {
-			if (key.toLowerCase() !== expected) continue;
-			return normalizeSpaces(value) || null;
 		}
-		return null;
+		return best;
 	}
 	function withNativeSecurityToken(url) {
 		const absoluteUrl = absolutizeUrl(url);
@@ -2537,7 +2642,7 @@
 			if (resolved.searchParams.has("k")) return resolved.toString();
 			const currentToken = getSearchParamInsensitive(new URL(window.location.href), "k");
 			if (!currentToken) return resolved.toString();
-			resolved.searchParams.set("k", currentToken);
+			resolved.search = `${resolved.search}${resolved.search ? "&" : "?"}k=${encodeURIComponent(currentToken)}`;
 			return resolved.toString();
 		} catch {
 			return absoluteUrl;
@@ -2572,7 +2677,7 @@
 			const match = raw.match(matcher);
 			if (match?.[1]) return absolutizeUrl(match[1]);
 		}
-		const genericOpen = raw.match(/open[\w]*\s*\(\s*['"]([^'"]+)['"]/i);
+		const genericOpen = raw.match(/\bopen\w*\s*\(\s*['"]([^'"]*\.aspx[^'"]*)['"]/i);
 		if (genericOpen?.[1]) return absolutizeUrl(genericOpen[1]);
 		return null;
 	}
@@ -2586,25 +2691,29 @@
 	function extractHistoryIdentityFromHref(href) {
 		return extractHistoryIdentityFromUrl(extractHistoryUrlFromHref(href));
 	}
+	function hasAcompanhamentoLabel(text) {
+		const lowered = text.toLowerCase();
+		if (lowered.includes("acompanhamento")) return true;
+		return /[^\x00-\x7f]/.test(lowered) && normalizeTextNoAccent(lowered).includes("acompanhamento");
+	}
 	function findHistoryLink(root) {
-		const direct = pickBestElement(Array.from(root.querySelectorAll("#hButAcompanhamentoSIN, #hlkObs")), (anchor) => getCandidateScore(anchor, { hasLink: true }));
+		const direct = pickBestElement(Array.from(root.querySelectorAll(PAGE_SELECTORS.historyLinks)), (anchor) => getCandidateScore(anchor, { hasLink: true }));
 		if (direct) return direct;
 		const namedCandidates = [];
-		for (const anchor of root.querySelectorAll("a")) if (normalizeTextNoAccent(anchor.textContent).includes("acompanhamento")) namedCandidates.push(anchor);
+		for (const anchor of root.querySelectorAll("a")) if (hasAcompanhamentoLabel(anchor.textContent || "")) namedCandidates.push(anchor);
 		return pickBestElement(namedCandidates, (anchor) => getCandidateScore(anchor, { hasLink: true }));
 	}
 	function extractItemId(root) {
-		const fromField = pickBestElement(Array.from(root.querySelectorAll("#txtNumero, input[name$=\"txtNumero\"]")), (input) => getCandidateScore(input));
+		const fromField = pickBestElement(Array.from(root.querySelectorAll(PAGE_SELECTORS.item)), (input) => getCandidateScore(input));
 		return fromField?.value ? normalizeSpaces(fromField.value) : null;
 	}
 	function extractSinIdFromSummary(summaryEl) {
 		if (!summaryEl) return null;
-		const infoMatch = (summaryEl.querySelector("#Label_infoSIN")?.textContent || "").match(/\bSIN:\s*(\d+)/i);
+		const infoMatch = (summaryEl.querySelector(PAGE_SELECTORS.summaryLabel)?.textContent || "").match(/\bSIN:\s*(\d+)/i);
 		return infoMatch?.[1] ? infoMatch[1] : null;
 	}
-	function findPrimaryItemField() {
-		const locationHints = getCurrentLocationHints();
-		return pickBestElement(Array.from(document.querySelectorAll("#txtNumero, input[name$=\"txtNumero\"]")), (input) => {
+	function findPrimaryItemField(locationHints) {
+		return pickBestElement(Array.from(document.querySelectorAll(PAGE_SELECTORS.item)), (input) => {
 			let score = getCandidateScore(input);
 			const value = normalizeSpaces(input.value);
 			if (value) score += 20;
@@ -2614,67 +2723,34 @@
 	}
 	function findBestViewRoot() {
 		const locationHints = getCurrentLocationHints();
-		const primaryItemField = findPrimaryItemField();
-		return pickBestElement(Array.from(document.querySelectorAll("#UpdatePanel1 .kl-view, .kl-view")), (element) => getCandidateScore(element, {
-			hasLink: Boolean(element.querySelector("#hButAcompanhamentoSIN, #hlkObs")),
-			hasSummaryLabel: Boolean(element.querySelector("#Label_infoSIN"))
-		}) + (() => {
+		const primaryItemField = findPrimaryItemField(locationHints);
+		return pickBestElement(Array.from(document.querySelectorAll(PAGE_SELECTORS.viewRoots)), (element) => {
+			const score = getCandidateScore(element, {
+				hasLink: Boolean(element.querySelector(PAGE_SELECTORS.historyLinks)),
+				hasSummaryLabel: Boolean(element.querySelector(PAGE_SELECTORS.summaryLabel))
+			});
 			let bonus = 0;
 			const rootItemId = extractItemId(element);
-			const rootSummarySinId = extractSinIdFromSummary(element.querySelector("#DV_Resumo_sin"));
+			const rootSummarySinId = extractSinIdFromSummary(element.querySelector(PAGE_SELECTORS.summary));
 			if (primaryItemField && element.contains(primaryItemField)) bonus += 80;
 			if (rootItemId) bonus += 12;
 			if (rootSummarySinId) bonus += 8;
 			if (locationHints.itemId && rootItemId && rootItemId === locationHints.itemId) bonus += 40;
 			if (locationHints.sinId && rootSummarySinId && rootSummarySinId === locationHints.sinId) bonus += 25;
-			return bonus;
-		})());
+			return score + bonus;
+		});
 	}
 	function findBestSummary(scope) {
-		return pickBestElement(Array.from(scope.querySelectorAll("#DV_Resumo_sin")), (element) => getCandidateScore(element, {
+		return pickBestElement(Array.from(scope.querySelectorAll(PAGE_SELECTORS.summary)), (element) => getCandidateScore(element, {
 			hasLink: Boolean(findHistoryLink(element)),
-			hasSummaryLabel: Boolean(element.querySelector("#Label_infoSIN"))
+			hasSummaryLabel: Boolean(element.querySelector(PAGE_SELECTORS.summaryLabel))
 		}));
 	}
-	function findQuickViewRoot() {
-		return findBestViewRoot();
-	}
-	function findQuickSummary(scope) {
-		return findBestSummary(scope);
-	}
-	function findDirectHistoryLink(root) {
-		return findHistoryLink(root);
-	}
-	function resolvePageContext() {
+	function readPageContext() {
 		const viewRoot = findBestViewRoot();
 		const scope = viewRoot ?? document;
 		const summaryEl = findBestSummary(scope);
 		const linkEl = summaryEl ? findHistoryLink(summaryEl) || findHistoryLink(scope) : findHistoryLink(scope);
-		const itemId = extractItemId(scope);
-		const historyIdentity = linkEl ? extractHistoryIdentityFromHref(linkEl.getAttribute("href")) : null;
-		const directUrl = historyIdentity?.absoluteUrl || null;
-		const sinIdFromLink = historyIdentity?.id || null;
-		const sinIdFromSummary = extractSinIdFromSummary(summaryEl);
-		const sinId = sinIdFromLink || sinIdFromSummary || null;
-		const hasTrustedLink = Boolean(linkEl && historyIdentity?.absoluteUrl && historyIdentity?.id);
-		const isStable = Boolean(viewRoot && summaryEl && hasTrustedLink && Boolean(sinIdFromLink || sinIdFromSummary) && (!sinIdFromLink || !sinIdFromSummary || sinIdFromLink === sinIdFromSummary));
-		return {
-			itemId,
-			historyUrl: isStable ? directUrl : null,
-			historyIdentity,
-			sinId,
-			summarySinId: sinIdFromSummary,
-			isStable,
-			viewRoot,
-			summaryEl,
-			linkEl
-		};
-	}
-	function resolveQuickPageContext() {
-		const viewRoot = findQuickViewRoot();
-		const scope = viewRoot ?? document;
-		const summaryEl = findQuickSummary(scope);
-		const linkEl = summaryEl ? findDirectHistoryLink(summaryEl) || findDirectHistoryLink(scope) : findDirectHistoryLink(scope);
 		const itemId = extractItemId(scope);
 		const summarySinId = extractSinIdFromSummary(summaryEl);
 		const historyIdentity = linkEl ? extractHistoryIdentityFromHref(linkEl.getAttribute("href")) : null;
@@ -2689,22 +2765,41 @@
 			linkEl
 		};
 	}
+	function resolveQuickPageContext() {
+		return readPageContext();
+	}
+	function toSinPageContext(context) {
+		const { viewRoot, summaryEl, linkEl, historyIdentity, summarySinId } = context;
+		const sinIdFromLink = historyIdentity?.id || null;
+		const hasTrustedLink = Boolean(linkEl && historyIdentity?.absoluteUrl && sinIdFromLink);
+		const isStable = Boolean(viewRoot && summaryEl && hasTrustedLink && (!sinIdFromLink || !summarySinId || sinIdFromLink === summarySinId));
+		return {
+			...context,
+			isStable,
+			historyUrl: isStable ? context.historyUrl : null
+		};
+	}
+	function resolvePageContext() {
+		return toSinPageContext(readPageContext());
+	}
+	var CONTEXT_DEBOUNCE_MS = 80;
 	var CONTEXT_MUTATION_SELECTOR = [
-		"#UpdatePanel1",
-		".kl-view",
-		"#DV_Resumo_sin",
-		"#Label_infoSIN",
-		"#hButAcompanhamentoSIN",
-		"#hlkObs",
-		"#txtNumero"
+		PAGE_SELECTORS.updatePanel,
+		PAGE_SELECTORS.view,
+		PAGE_SELECTORS.summary,
+		PAGE_SELECTORS.summaryLabel,
+		PAGE_SELECTORS.historyLinks,
+		PAGE_SELECTORS.item
 	].join(", ");
 	var OWN_UI_MUTATION_SELECTOR = [
-		".km-sin-layout",
+		".km-sin-aside",
 		".km-sin-inline-toggle",
+		"[data-km-ncm-root=\"1\"]",
 		"[data-km-unspsc-quick=\"1\"]",
 		"[data-km-unspsc-toast=\"1\"]",
 		"#km-sin-sidebar-style",
-		"#km-unspsc-quick-style"
+		"#km-unspsc-quick-style",
+		"#km-ncm-assist-style"
 	].join(", ");
 	function getMutationElement(node) {
 		if (node.nodeType === 1) return node;
@@ -2722,11 +2817,10 @@
 		return records.some((record) => {
 			const target = getMutationElement(record.target);
 			if (target?.closest(OWN_UI_MUTATION_SELECTOR)) return false;
+			const changedNodes = [...record.addedNodes, ...record.removedNodes];
+			if (changedNodes.length > 0 && changedNodes.every(isOwnedUiNode)) return false;
 			if (target?.matches(CONTEXT_MUTATION_SELECTOR) || target?.closest(CONTEXT_MUTATION_SELECTOR)) return true;
-			return [...record.addedNodes, ...record.removedNodes].some((node) => {
-				if (isOwnedUiNode(node)) return false;
-				return nodeTouchesContext(node);
-			});
+			return changedNodes.some((node) => !isOwnedUiNode(node) && nodeTouchesContext(node));
 		});
 	}
 	var PageLifecycle = class {
@@ -2734,6 +2828,8 @@
 		destroyAspNet = null;
 		destroyContextEvents = null;
 		observedContextSignature = null;
+		observedLinkEl = null;
+		observedViewRoot = null;
 		constructor(options) {
 			this.options = options;
 		}
@@ -2757,15 +2853,29 @@
 		handlePageLifecycleEvent = (event) => {
 			if (event?.type === "pageshow" && !event.persisted) return;
 			const context = resolveQuickPageContext();
-			this.observedContextSignature = this.captureContextSignature(context);
+			this.rememberContext(context);
 			this.options.onContextChange(context);
 		};
-		captureContextSignature(context = resolveQuickPageContext()) {
+		refreshIfChanged() {
+			const context = resolveQuickPageContext();
+			if (this.isObservedContext(context) && (this.options.isPanelMounted?.() ?? true)) return;
+			this.rememberContext(context);
+			this.options.onContextChange(context);
+		}
+		rememberContext(context) {
+			this.observedContextSignature = this.captureContextSignature(context);
+			this.observedLinkEl = context.linkEl;
+			this.observedViewRoot = context.viewRoot;
+		}
+		isObservedContext(context) {
+			return this.captureContextSignature(context) === this.observedContextSignature && context.linkEl === this.observedLinkEl && context.viewRoot === this.observedViewRoot;
+		}
+		captureContextSignature(context) {
 			return [
 				window.location.href,
 				context.itemId || "sem-item",
 				context.summarySinId || "sem-sin-resumo",
-				context.historyIdentity?.fingerprint || context.historyUrl || context.sinId || "sem-historico"
+				context.historyIdentity?.fingerprint || context.historyUrl || context.sinId || "sem-histórico"
 			].join("|");
 		}
 		bindContextEvents() {
@@ -2773,25 +2883,22 @@
 			let mutationObserver = null;
 			let mutationTimer = 0;
 			const observeRoot = document.body ?? document.documentElement;
-			const timerHost = observeRoot.ownerDocument?.defaultView ?? window;
+			const timerHost = observeRoot?.ownerDocument.defaultView ?? window;
 			const handleMutation = () => {
 				if (disposed) return;
 				mutationTimer = 0;
-				const nextSignature = this.captureContextSignature();
-				if (nextSignature === this.observedContextSignature) return;
-				this.observedContextSignature = nextSignature;
-				this.handlePageLifecycleEvent();
+				this.refreshIfChanged();
 			};
 			window.addEventListener("storage", this.handleStorageEvent);
-			globalThis.addEventListener(SETTINGS_CHANGED_EVENT, this.handleSettingsChanged);
+			window.addEventListener(SETTINGS_CHANGED_EVENT, this.handleSettingsChanged);
 			window.addEventListener("pageshow", this.handlePageLifecycleEvent);
 			window.addEventListener("popstate", this.handlePageLifecycleEvent);
 			window.addEventListener("hashchange", this.handlePageLifecycleEvent);
 			if (observeRoot) {
-				this.observedContextSignature = this.captureContextSignature();
+				this.rememberContext(resolveQuickPageContext());
 				mutationObserver = new MutationObserver((records) => {
 					if (!hasRelevantContextMutation(records) || mutationTimer) return;
-					mutationTimer = timerHost.setTimeout(handleMutation, 80);
+					mutationTimer = timerHost.setTimeout(handleMutation, CONTEXT_DEBOUNCE_MS);
 				});
 				mutationObserver.observe(observeRoot, {
 					childList: true,
@@ -2812,7 +2919,7 @@
 				if (mutationTimer) timerHost.clearTimeout(mutationTimer);
 				mutationObserver?.disconnect();
 				window.removeEventListener("storage", this.handleStorageEvent);
-				globalThis.removeEventListener(SETTINGS_CHANGED_EVENT, this.handleSettingsChanged);
+				window.removeEventListener(SETTINGS_CHANGED_EVENT, this.handleSettingsChanged);
 				window.removeEventListener("pageshow", this.handlePageLifecycleEvent);
 				window.removeEventListener("popstate", this.handlePageLifecycleEvent);
 				window.removeEventListener("hashchange", this.handlePageLifecycleEvent);
@@ -2827,6 +2934,15 @@
 		"U",
 		"BR",
 		"SPAN"
+	]);
+	var DISCARDED_SUBTREE_TAGS = new Set([
+		"SCRIPT",
+		"STYLE",
+		"NOSCRIPT",
+		"TEMPLATE",
+		"OBJECT",
+		"IFRAME",
+		"EMBED"
 	]);
 	var PLAIN_URL_PATTERN = /https?:\/\/[^\s<>()"']+/gi;
 	var SNAPSHOT_PASSTHROUGH_TAGS = new Set([
@@ -2864,11 +2980,6 @@
 		"U",
 		"UL"
 	]);
-	function escapeHtml(value) {
-		const div = document.createElement("div");
-		div.textContent = value ?? "";
-		return div.innerHTML;
-	}
 	function resolveSafeLinkUrl(href, baseUrl) {
 		try {
 			const base = new URL(baseUrl, window.location.href);
@@ -2895,8 +3006,7 @@
 			const index = match.index ?? 0;
 			const rawUrl = match[0];
 			if (index > cursor) fragment.appendChild(document.createTextNode(text.slice(cursor, index)));
-			const trailingPunctuation = rawUrl.match(/[.,;:!?]+$/)?.[0] || "";
-			const urlText = trailingPunctuation ? rawUrl.slice(0, -trailingPunctuation.length) : rawUrl;
+			const [urlText, trailingPunctuation] = splitTrailingChars(rawUrl, ".,;:!?");
 			const url = resolveSafeLinkUrl(urlText, baseUrl);
 			fragment.appendChild(url ? buildAnchor(url, urlText) : document.createTextNode(urlText));
 			if (trailingPunctuation) fragment.appendChild(document.createTextNode(trailingPunctuation));
@@ -2905,10 +3015,16 @@
 		if (cursor < text.length) fragment.appendChild(document.createTextNode(text.slice(cursor)));
 		return fragment.childNodes.length === 1 ? fragment.firstChild : fragment;
 	}
+	function renderInlineText(value, baseUrl = window.location.href) {
+		const fragment = document.createDocumentFragment();
+		fragment.appendChild(sanitizeTextNode(value ?? "", baseUrl));
+		return fragment;
+	}
 	function sanitizeNode(node, baseUrl, options) {
 		if (node.nodeType === Node.TEXT_NODE) return sanitizeTextNode(node.textContent ?? "", baseUrl);
 		if (!(node instanceof Element)) return null;
 		const tag = node.tagName.toUpperCase();
+		if (DISCARDED_SUBTREE_TAGS.has(tag)) return null;
 		if (tag === "A") {
 			const text = normalizeSpaces(node.textContent || "");
 			const href = node.getAttribute("href") || "";
@@ -2945,21 +3061,25 @@
 		}
 		return container.innerHTML;
 	}
-	function sanitizeSnapshotHtml(value, baseUrl = window.location.href) {
-		const input = String(value ?? "").trim();
-		if (!input) return "";
-		const doc = new DOMParser().parseFromString(input, "text/html");
+	function sanitizeSnapshotElement(value, baseUrl = window.location.href) {
 		const container = document.createElement("div");
+		const input = String(value ?? "").trim();
+		if (!input) return container;
+		const doc = new DOMParser().parseFromString(input, "text/html");
 		const root = doc.body ?? doc.documentElement;
 		for (const child of root.childNodes) {
 			const sanitized = sanitizeNode(child, baseUrl, { passthroughTags: SNAPSHOT_PASSTHROUGH_TAGS });
 			if (sanitized) container.appendChild(sanitized);
 		}
-		return container.innerHTML;
+		return container;
 	}
-	var STYLE_ID$1 = "km-sin-sidebar-style";
+	var STYLE_ID$2 = "km-sin-sidebar-style";
 	var LAYOUT_SELECTOR = ".km-sin-layout[data-km-sin-root=\"1\"]";
-	function buildInlineSnapshotSrcdoc(rawHtml, baseUrl, historyUrl) {
+	function resolveSnapshotBody(snapshot) {
+		if (!snapshot) return "<p>Nenhum snapshot seguro estava disponível para este histórico.</p><p>Use \"Abrir histórico nativo em nova aba\" acima para acessar a página original.</p>";
+		return snapshot.innerHTML || "<p>O histórico não trouxe conteúdo visual seguro para exibir inline.</p>";
+	}
+	function buildInlineSnapshotSrcdoc(snapshotHtml) {
 		return `<!DOCTYPE html>
 <html lang="pt-BR">
   <head>
@@ -3017,17 +3137,277 @@
     </style>
   </head>
   <body>
-    <div class="km-sin-snapshot-note">Visualizacao segura em modo somente leitura. Scripts, formularios, imagens e recursos externos do HTML original foram removidos.</div>
-    <main class="km-sin-snapshot">${(rawHtml ? sanitizeSnapshotHtml(rawHtml, baseUrl) : `<p>Nenhum snapshot seguro estava disponivel para este historico.</p><p><a href="${escapeHtml(historyUrl)}" target="_blank" rel="noreferrer noopener">Abrir historico nativo em nova aba</a></p>`) || "<p>O historico nao trouxe conteudo visual seguro para exibir inline.</p>"}</main>
+    <div class="km-sin-snapshot-note">Visualização segura em modo somente leitura. Scripts, formulários, imagens e recursos externos do HTML original foram removidos.</div>
+    <main class="km-sin-snapshot">${snapshotHtml}</main>
   </body>
 </html>`;
 	}
 	function injectStyles() {
-		if (document.getElementById(STYLE_ID$1)) return;
-		const style = document.createElement("style");
-		style.id = STYLE_ID$1;
-		style.textContent = ".km-sin-inline-toggle{display:inline-flex;align-items:center;margin-left:8px;vertical-align:middle}.km-sin-toggle{border:1px solid #cbd5e1;background:#fff;color:#334155;border-radius:999px;padding:4px 10px;font-size:12px;font-weight:600;line-height:1.3;cursor:pointer;transition:background 120ms ease,border-color 120ms ease,color 120ms ease}.km-sin-toggle:hover{background:#f8fafc;border-color:#94a3b8}.km-sin-layout{display:grid;grid-template-columns:minmax(0,1fr) minmax(320px,360px);gap:20px;align-items:start;margin-top:12px}.km-sin-layout.km-sin-collapsed{grid-template-columns:minmax(0,1fr)}.km-sin-main,.km-sin-aside{min-width:0;min-height:0}.km-sin-aside[hidden]{display:none!important}.km-sin-card{position:sticky;top:12px;display:flex;flex-direction:column;max-height:calc(100vh - 24px);background:#fff;border:1px solid #d4d8de;border-radius:12px;box-shadow:0 12px 28px rgba(15,23,42,.08);overflow:hidden}.km-sin-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;padding:14px 16px 12px;border-bottom:1px solid #e7eaee;background:linear-gradient(180deg,#f8fafc 0,#fff 100%)}.km-sin-label{margin:0 0 4px;font-size:11px;letter-spacing:.08em;text-transform:uppercase;color:#52606d}.km-sin-title{margin:0;font-size:18px;line-height:1.2;color:#1f2937}.km-sin-meta,.km-sin-state{padding:0 16px;color:#52606d;font-size:12px}.km-sin-meta{padding-top:12px}.km-sin-state{padding-top:8px;padding-bottom:8px}.km-sin-state.is-error{color:#b42318}.km-sin-state.is-warning{color:#9a6700}.km-sin-actions{display:flex;gap:8px;align-items:center;flex-shrink:0;flex-wrap:wrap;justify-content:flex-end}.km-sin-link-btn,.km-sin-mode-btn{border:1px solid #cbd5e1;background:#fff;color:#334155;border-radius:999px;padding:6px 12px;font-size:12px;font-weight:600;cursor:pointer;text-decoration:none;transition:background 120ms ease,border-color 120ms ease,color 120ms ease}.km-sin-link-btn:hover,.km-sin-mode-btn:hover{background:#f8fafc;border-color:#94a3b8}.km-sin-link-btn:disabled{cursor:default;opacity:.65}.km-sin-mode-btn{border-color:#bfd7ff;color:#0f4c81;background:#eef6ff}.km-sin-mode-btn[data-mode=\"yellow-only\"]{background:#fff4e5;border-color:#f5c67a;color:#8a4b08}.km-sin-body{flex:1 1 auto;min-height:0;padding:12px 16px 16px;overflow-y:auto;overflow-x:hidden;overscroll-behavior:contain;-webkit-overflow-scrolling:touch;scrollbar-gutter:stable;touch-action:pan-y}.km-sin-empty{padding:14px;background:#f8fafc;border:1px dashed #cbd5e1;border-radius:10px;color:#52606d;font-size:13px}.km-sin-empty-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}.km-sin-banner{margin-bottom:12px;padding:12px 14px;border-radius:10px;background:#fff4e5;border:1px solid #f5c67a;color:#8a4b08;font-size:13px}.km-sin-group+.km-sin-group{margin-top:16px}.km-sin-day{margin:0 0 10px;font-size:13px;font-weight:700;color:#334155}.km-sin-list,.km-sin-notes{display:grid;gap:10px}.km-sin-item{border:1px solid #e5e7eb;border-radius:10px;background:#fff;padding:12px}.km-sin-item.is-attention{border-color:#f1a4a4;background:linear-gradient(180deg,#fff6f6 0,#fffdfd 100%);box-shadow:inset 0 0 0 1px rgba(185,28,28,.08)}.km-sin-item-meta{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:8px;font-size:12px;color:#64748b}.km-sin-time{font-weight:700;color:#334155}.km-sin-stage,.km-sin-attention-chip{display:inline-flex;align-items:center;padding:3px 8px;border-radius:999px;font-weight:700;font-size:11px;text-transform:uppercase}.km-sin-stage{background:#e2e8f0;color:#334155}.km-sin-attention-chip{background:#fee2e2;color:#b42318;border:1px solid #f5b4b4}.km-sin-desc{color:#1f2937;font-size:13px;line-height:1.5;word-break:break-word}.km-sin-desc a{color:#0f4c81}.km-sin-notes{margin-top:10px;gap:8px}.km-sin-note{padding:9px 10px;border-radius:9px;background:#fff7bf;border:1px solid #e6d665;color:#6a5600;font-size:12px;line-height:1.45;font-weight:600}.km-sin-frame{width:100%;min-height:70vh;border:1px solid #d4d8de;border-radius:10px;background:#fff;color-scheme:light;forced-color-adjust:none}@media (max-width:1360px){.km-sin-layout{grid-template-columns:minmax(0,1fr)}.km-sin-card{position:relative;top:0;max-height:none}.km-sin-body{max-height:none}}";
-		document.head.appendChild(style);
+		injectStyleOnce(STYLE_ID$2, `
+    .km-sin-inline-toggle {
+      display:inline-flex;
+      align-items:center;
+      margin-left:8px;
+      vertical-align:middle
+    }
+    .km-sin-toggle {
+      border:1px solid #cbd5e1;
+      background:#fff;
+      color:#334155;
+      border-radius:999px;
+      padding:4px 10px;
+      font-size:12px;
+      font-weight:600;
+      line-height:1.3;
+      cursor:pointer;
+      transition:background 120ms ease,border-color 120ms ease,color 120ms ease
+    }
+    .km-sin-toggle:hover {
+      background:#f8fafc;
+      border-color:#94a3b8
+    }
+    .km-sin-layout {
+      display:grid;
+      grid-template-columns:minmax(0,1fr) minmax(320px,360px);
+      gap:20px;
+      align-items:start;
+      margin-top:12px
+    }
+    .km-sin-layout.km-sin-collapsed {
+      grid-template-columns:minmax(0,1fr)
+    }
+    .km-sin-main,.km-sin-aside {
+      min-width:0;
+      min-height:0
+    }
+    .km-sin-aside[hidden] {
+      display:none!important
+    }
+    .km-sin-card {
+      position:sticky;
+      top:12px;
+      display:flex;
+      flex-direction:column;
+      max-height:calc(100vh - 24px);
+      background:#fff;
+      border:1px solid #d4d8de;
+      border-radius:12px;
+      box-shadow:0 12px 28px rgba(15,23,42,.08);
+      overflow:hidden
+    }
+    .km-sin-head {
+      display:flex;
+      align-items:flex-start;
+      justify-content:space-between;
+      gap:12px;
+      padding:14px 16px 12px;
+      border-bottom:1px solid #e7eaee;
+      background:linear-gradient(180deg,#f8fafc 0,#fff 100%)
+    }
+    .km-sin-label {
+      margin:0 0 4px;
+      font-size:11px;
+      letter-spacing:.08em;
+      text-transform:uppercase;
+      color:#52606d
+    }
+    .km-sin-title {
+      margin:0;
+      font-size:18px;
+      line-height:1.2;
+      color:#1f2937
+    }
+    .km-sin-meta,.km-sin-state {
+      padding:0 16px;
+      color:#52606d;
+      font-size:12px
+    }
+    .km-sin-meta {
+      padding-top:12px
+    }
+    .km-sin-state {
+      padding-top:8px;
+      padding-bottom:8px
+    }
+    .km-sin-state.is-error {
+      color:#b42318
+    }
+    .km-sin-state.is-warning {
+      color:#9a6700
+    }
+    .km-sin-actions {
+      display:flex;
+      gap:8px;
+      align-items:center;
+      flex-shrink:0;
+      flex-wrap:wrap;
+      justify-content:flex-end
+    }
+    .km-sin-link-btn,.km-sin-mode-btn {
+      border:1px solid #cbd5e1;
+      background:#fff;
+      color:#334155;
+      border-radius:999px;
+      padding:6px 12px;
+      font-size:12px;
+      font-weight:600;
+      cursor:pointer;
+      text-decoration:none;
+      transition:background 120ms ease,border-color 120ms ease,color 120ms ease
+    }
+    .km-sin-link-btn:hover,.km-sin-mode-btn:hover {
+      background:#f8fafc;
+      border-color:#94a3b8
+    }
+    .km-sin-link-btn:disabled {
+      cursor:default;
+      opacity:.65
+    }
+    .km-sin-mode-btn {
+      border-color:#bfd7ff;
+      color:#0f4c81;
+      background:#eef6ff
+    }
+    .km-sin-mode-btn[data-mode="yellow-only"] {
+      background:#fff4e5;
+      border-color:#f5c67a;
+      color:#8a4b08
+    }
+    .km-sin-body {
+      flex:1 1 auto;
+      min-height:0;
+      padding:12px 16px 16px;
+      overflow-y:auto;
+      overflow-x:hidden;
+      overscroll-behavior:contain;
+      -webkit-overflow-scrolling:touch;
+      scrollbar-gutter:stable;
+      touch-action:pan-y
+    }
+    .km-sin-empty {
+      padding:14px;
+      background:#f8fafc;
+      border:1px dashed #cbd5e1;
+      border-radius:10px;
+      color:#52606d;
+      font-size:13px
+    }
+    .km-sin-empty-actions {
+      display:flex;
+      gap:8px;
+      flex-wrap:wrap;
+      margin-top:12px
+    }
+    .km-sin-banner {
+      margin-bottom:12px;
+      padding:12px 14px;
+      border-radius:10px;
+      background:#fff4e5;
+      border:1px solid #f5c67a;
+      color:#8a4b08;
+      font-size:13px
+    }
+    .km-sin-group+.km-sin-group {
+      margin-top:16px
+    }
+    .km-sin-day {
+      margin:0 0 10px;
+      font-size:13px;
+      font-weight:700;
+      color:#334155
+    }
+    .km-sin-list,.km-sin-notes {
+      display:grid;
+      gap:10px
+    }
+    .km-sin-item {
+      border:1px solid #e5e7eb;
+      border-radius:10px;
+      background:#fff;
+      padding:12px
+    }
+    .km-sin-item.is-attention {
+      border-color:#f1a4a4;
+      background:linear-gradient(180deg,#fff6f6 0,#fffdfd 100%);
+      box-shadow:inset 0 0 0 1px rgba(185,28,28,.08)
+    }
+    .km-sin-item-meta {
+      display:flex;
+      flex-wrap:wrap;
+      gap:8px;
+      align-items:center;
+      margin-bottom:8px;
+      font-size:12px;
+      color:#64748b
+    }
+    .km-sin-time {
+      font-weight:700;
+      color:#334155
+    }
+    .km-sin-stage,.km-sin-attention-chip {
+      display:inline-flex;
+      align-items:center;
+      padding:3px 8px;
+      border-radius:999px;
+      font-weight:700;
+      font-size:11px;
+      text-transform:uppercase
+    }
+    .km-sin-stage {
+      background:#e2e8f0;
+      color:#334155
+    }
+    .km-sin-attention-chip {
+      background:#fee2e2;
+      color:#b42318;
+      border:1px solid #f5b4b4
+    }
+    .km-sin-desc {
+      color:#1f2937;
+      font-size:13px;
+      line-height:1.5;
+      word-break:break-word
+    }
+    .km-sin-desc a {
+      color:#0f4c81
+    }
+    .km-sin-notes {
+      margin-top:10px;
+      gap:8px
+    }
+    .km-sin-note {
+      padding:9px 10px;
+      border-radius:9px;
+      background:#fff7bf;
+      border:1px solid #e6d665;
+      color:#6a5600;
+      font-size:12px;
+      line-height:1.45;
+      font-weight:600
+    }
+    .km-sin-frame {
+      width:100%;
+      min-height:70vh;
+      border:1px solid #d4d8de;
+      border-radius:10px;
+      background:#fff;
+      color-scheme:light;
+      forced-color-adjust:none
+    }
+    @media (max-width:1360px) {
+      .km-sin-layout {
+        grid-template-columns:minmax(0,1fr)
+      }
+      .km-sin-card {
+        position:relative;
+        top:0;
+        max-height:none
+      }
+      .km-sin-body {
+        max-height:none
+      }
+    }
+  `);
 	}
 	function ensureShell(viewRoot) {
 		let existing = null;
@@ -3053,6 +3433,8 @@
 				inlineButton,
 				modeButton
 			};
+			const contentEl = existing.querySelector(".km-sin-main");
+			if (contentEl) existing.before(...Array.from(contentEl.childNodes));
 			existing.remove();
 		}
 		const layoutEl = document.createElement("div");
@@ -3135,15 +3517,23 @@
 		if (event.hasAttentionHighlight) item.classList.add("is-attention");
 		const meta = document.createElement("div");
 		meta.className = "km-sin-item-meta";
-		meta.innerHTML = `
-    <span class="km-sin-time">${escapeHtml(event.hora || "Sem hora")}</span>
-    <span>${escapeHtml(event.usuario || "Usuário não identificado")}</span>
-    ${event.stage ? `<span class="km-sin-stage">${escapeHtml(event.stage)}</span>` : ""}
-    ${event.hasAttentionHighlight ? `<span class="km-sin-attention-chip">Destaque</span>` : ""}
-  `;
+		const addMeta = (text, className) => {
+			const span = document.createElement("span");
+			if (className) span.className = className;
+			span.textContent = text;
+			meta.appendChild(span);
+		};
+		addMeta(event.hora || "Sem hora", "km-sin-time");
+		addMeta(event.usuario || "Usuário não identificado");
+		if (event.stage) addMeta(event.stage, "km-sin-stage");
+		if (event.hasAttentionHighlight) addMeta("Destaque", "km-sin-attention-chip");
 		const desc = document.createElement("div");
 		desc.className = "km-sin-desc";
-		desc.innerHTML = (event.descricaoHtml ? sanitizeInlineHtml(event.descricaoHtml, historyUrl) : sanitizeInlineHtml(event.descricao, historyUrl)) || escapeHtml(event.descricao);
+		if (event.descricaoHtml) {
+			const html = sanitizeInlineHtml(event.descricaoHtml, historyUrl);
+			if (html) desc.innerHTML = html;
+			else desc.replaceChildren(renderInlineText(event.descricao, historyUrl));
+		} else desc.replaceChildren(renderInlineText(event.descricao, historyUrl));
 		item.append(meta, desc);
 		if (event.yellowComments.length > 0) {
 			const notes = document.createElement("div");
@@ -3151,103 +3541,80 @@
 			for (const comment of event.yellowComments) {
 				const note = document.createElement("div");
 				note.className = "km-sin-note";
-				note.innerHTML = sanitizeInlineHtml(comment, historyUrl);
+				note.replaceChildren(renderInlineText(comment, historyUrl));
 				notes.appendChild(note);
 			}
 			item.appendChild(notes);
 		}
 		return item;
 	}
-	function renderTimeline(shell, model) {
-		const fragment = document.createDocumentFragment();
-		if (model.diagnostic) {
-			const banner = document.createElement("div");
-			banner.className = "km-sin-banner";
-			banner.textContent = model.diagnostic;
-			fragment.appendChild(banner);
-		}
-		let currentDay = "";
-		let list = null;
-		for (const event of model.timeline) {
-			if (event.dia !== currentDay) {
-				currentDay = event.dia;
-				const section = document.createElement("section");
-				section.className = "km-sin-group";
-				const heading = document.createElement("h3");
-				heading.className = "km-sin-day";
-				heading.textContent = currentDay || "Sem data";
-				list = document.createElement("div");
-				list.className = "km-sin-list";
-				section.append(heading, list);
-				fragment.appendChild(section);
-			}
-			list?.appendChild(buildEventNode(event, model.historyUrl));
-		}
-		if (model.onLoadMore && typeof model.totalCount === "number" && model.timeline.length < model.totalCount) {
-			const actions = document.createElement("div");
-			actions.className = "km-sin-empty-actions";
-			const button = document.createElement("button");
-			button.type = "button";
-			button.className = "km-sin-link-btn";
-			button.dataset.act = "load-more";
-			button.textContent = `Carregar mais (${model.timeline.length}/${model.totalCount})`;
-			button.onclick = model.onLoadMore;
-			actions.appendChild(button);
-			fragment.appendChild(actions);
-		}
-		shell.bodyEl.replaceChildren(fragment);
+	function appendDiagnostic(parent, diagnostic) {
+		if (!diagnostic) return;
+		const banner = document.createElement("div");
+		banner.className = "km-sin-banner";
+		banner.textContent = diagnostic;
+		parent.appendChild(banner);
 	}
-	function appendTimeline(shell, model) {
-		shell.bodyEl.querySelector("[data-act=\"load-more\"]")?.parentElement?.remove();
-		const lastGroup = Array.from(shell.bodyEl.querySelectorAll(".km-sin-group")).at(-1) || null;
-		let currentDay = lastGroup?.querySelector(".km-sin-day")?.textContent || "";
-		let list = lastGroup?.querySelector(".km-sin-list") || null;
+	function appendEvents(parent, model, lastGroup) {
+		let currentDay = lastGroup?.dataset.day;
+		let list = lastGroup?.querySelector(".km-sin-list") ?? null;
 		for (const event of model.timeline) {
 			if (event.dia !== currentDay || !list) {
 				currentDay = event.dia;
 				const section = document.createElement("section");
 				section.className = "km-sin-group";
+				section.dataset.day = currentDay;
 				const heading = document.createElement("h3");
 				heading.className = "km-sin-day";
 				heading.textContent = currentDay || "Sem data";
 				list = document.createElement("div");
 				list.className = "km-sin-list";
 				section.append(heading, list);
-				shell.bodyEl.appendChild(section);
+				parent.appendChild(section);
 			}
 			list.appendChild(buildEventNode(event, model.historyUrl));
 		}
-		if (model.onLoadMore && typeof model.totalCount === "number" && typeof model.loadedCount === "number" && model.loadedCount < model.totalCount) {
-			const actions = document.createElement("div");
-			actions.className = "km-sin-empty-actions";
-			const button = document.createElement("button");
-			button.type = "button";
-			button.className = "km-sin-link-btn";
-			button.dataset.act = "load-more";
-			button.textContent = `Carregar mais (${model.loadedCount}/${model.totalCount})`;
-			button.onclick = model.onLoadMore;
-			actions.appendChild(button);
-			shell.bodyEl.appendChild(actions);
-		}
+	}
+	function appendLoadMore(parent, model) {
+		const loadedCount = model.loadedCount ?? model.timeline.length;
+		if (!model.onLoadMore || model.totalCount === void 0 || loadedCount >= model.totalCount) return;
+		const actions = document.createElement("div");
+		actions.className = "km-sin-empty-actions";
+		const button = document.createElement("button");
+		button.type = "button";
+		button.className = "km-sin-link-btn";
+		button.dataset.act = "load-more";
+		button.textContent = `Carregar mais (${loadedCount}/${model.totalCount})`;
+		button.onclick = model.onLoadMore;
+		actions.appendChild(button);
+		parent.appendChild(actions);
+	}
+	function renderTimeline(shell, model) {
+		const fragment = document.createDocumentFragment();
+		appendDiagnostic(fragment, model.diagnostic);
+		appendEvents(fragment, model);
+		appendLoadMore(fragment, model);
+		shell.bodyEl.replaceChildren(fragment);
+	}
+	function appendTimeline(shell, model) {
+		shell.bodyEl.querySelector("[data-act=\"load-more\"]")?.parentElement?.remove();
+		const groups = shell.bodyEl.querySelectorAll(".km-sin-group");
+		appendEvents(shell.bodyEl, model, groups.item(groups.length - 1));
+		appendLoadMore(shell.bodyEl, model);
 	}
 	function renderIframeFallbackPrompt(shell, diagnostic, onDemandLoad) {
 		const fragment = document.createDocumentFragment();
-		if (diagnostic) {
-			const banner = document.createElement("div");
-			banner.className = "km-sin-banner";
-			banner.textContent = diagnostic;
-			fragment.appendChild(banner);
-		}
+		appendDiagnostic(fragment, diagnostic);
 		const empty = document.createElement("div");
 		empty.className = "km-sin-empty";
-		empty.textContent = "Nao foi possivel interpretar o HTML deste historico. Se precisar, carregue uma visualizacao segura em modo somente leitura.";
+		empty.textContent = "Não foi possível exibir este histórico automaticamente. Se precisar, carregue uma visualização segura em modo somente leitura.";
 		const actions = document.createElement("div");
 		actions.className = "km-sin-empty-actions";
 		const button = document.createElement("button");
 		button.type = "button";
 		button.className = "km-sin-link-btn";
 		button.dataset.act = "load-fallback";
-		button.textContent = "Carregar visualizacao segura";
+		button.textContent = "Carregar visualização segura";
 		button.onclick = () => {
 			button.disabled = true;
 			onDemandLoad();
@@ -3257,14 +3624,37 @@
 		fragment.appendChild(empty);
 		shell.bodyEl.replaceChildren(fragment);
 	}
-	function renderIframeFallback(shell, url, diagnostic, rawHtml, baseUrl) {
-		const fragment = document.createDocumentFragment();
-		if (diagnostic) {
-			const banner = document.createElement("div");
-			banner.className = "km-sin-banner";
-			banner.textContent = diagnostic;
-			fragment.appendChild(banner);
+	function renderIframeFallback(shell, options) {
+		const { url, diagnostic, rawHtml, baseUrl } = options;
+		const safeUrl = getSafeHistoryUrl(url);
+		if (!safeUrl) {
+			renderEmpty(shell, "O link do histórico foi bloqueado por origem inesperada.");
+			return;
 		}
+		const fragment = document.createDocumentFragment();
+		appendDiagnostic(fragment, diagnostic);
+		const links = document.createElement("div");
+		links.className = "km-sin-snapshot-links";
+		const seenUrls = new Set();
+		const appendLink = (href, text) => {
+			if (seenUrls.has(href)) return;
+			seenUrls.add(href);
+			const anchor = document.createElement("a");
+			anchor.href = href;
+			anchor.textContent = text;
+			anchor.target = "_blank";
+			anchor.rel = "noreferrer noopener";
+			const paragraph = document.createElement("p");
+			paragraph.append(anchor);
+			links.append(paragraph);
+		};
+		appendLink(safeUrl, "Abrir histórico nativo em nova aba");
+		const snapshot = rawHtml ? sanitizeSnapshotElement(rawHtml, baseUrl || safeUrl) : null;
+		for (const anchor of Array.from(snapshot?.querySelectorAll("a") ?? [])) {
+			appendLink(anchor.href, anchor.textContent || anchor.href);
+			anchor.replaceWith(document.createTextNode(anchor.textContent || anchor.href));
+		}
+		fragment.append(links);
 		const iframe = document.createElement("iframe");
 		iframe.className = "km-sin-frame";
 		iframe.loading = "lazy";
@@ -3273,18 +3663,12 @@
 		iframe.setAttribute("data-darkreader-ignore", "");
 		iframe.setAttribute("data-darkreader-skip", "");
 		iframe.title = "KM Acompanhamento (isolado)";
-		iframe.src = "about:blank";
-		iframe.srcdoc = buildInlineSnapshotSrcdoc(rawHtml, baseUrl || url, url);
+		iframe.srcdoc = buildInlineSnapshotSrcdoc(resolveSnapshotBody(snapshot));
 		fragment.appendChild(iframe);
 		shell.bodyEl.replaceChildren(fragment);
 	}
 	var RENDER_BATCH_SIZE = 30;
-	function isAbortError(error) {
-		return (error instanceof Error || error instanceof DOMException) && error.name === "AbortError";
-	}
-	function getSafeHistoryUrl(rawUrl) {
-		return extractHistoryIdentityFromUrl(rawUrl)?.absoluteUrl || null;
-	}
+	var CONTEXT_CONFIRM_DELAY_MS = 140;
 	var SinSidebarApp = class {
 		history = new HistoryRepository();
 		lifecycle;
@@ -3295,6 +3679,7 @@
 		currentContext = null;
 		latestParsed = null;
 		latestResult = null;
+		latestResultScope = null;
 		renderedCount = 0;
 		inlinePanelOverride = null;
 		panelOpen = this.settings.alwaysOpen;
@@ -3327,16 +3712,21 @@
 		handleInlineRender = () => {
 			const context = this.currentContext ?? resolvePageContext();
 			const shell = this.currentShell;
+			if (!this.isLatestResultFor(context)) return;
 			const safeHistoryUrl = getSafeHistoryUrl(context.historyUrl);
 			if (shell && safeHistoryUrl) {
 				this.history.abort();
-				setShellState(shell, "Exibindo visualizacao segura do historico...", "default");
-				renderIframeFallback(shell, safeHistoryUrl, void 0, this.latestResult?.inlineHtml, this.latestResult?.inlineBaseUrl);
+				setShellState(shell, "Exibindo visualização segura do histórico...", "default");
+				renderIframeFallback(shell, {
+					url: safeHistoryUrl,
+					rawHtml: this.latestResult?.inlineHtml,
+					baseUrl: this.latestResult?.inlineBaseUrl
+				});
 				return;
 			}
 			if (shell) {
-				setShellState(shell, "Historico bloqueado por origem inesperada.", "warning");
-				renderEmpty(shell, "O link do historico foi bloqueado por seguranca porque aponta para uma origem inesperada.");
+				setShellState(shell, "Histórico bloqueado por origem inesperada.", "warning");
+				renderEmpty(shell, "O link do histórico foi bloqueado por segurança porque aponta para uma origem inesperada.");
 			}
 		};
 		handleLoadMoreClick = () => {
@@ -3354,23 +3744,24 @@
 			this.syncSettingsFromStorage();
 			this.syncContextScope(quickContext);
 			if (this.panelOpen) {
-				this.hydrate(true);
+				this.hydrate(false, quickContext);
 				return;
 			}
 			this.syncClosedState(quickContext);
 		};
 		constructor(options = {}) {
 			this.lifecycle = new PageLifecycle({
-				hookAspNet: options.hookAspNet ?? true,
+				hookAspNet: options.hookAspNet,
 				onContextChange: this.handleContextChange,
-				onSettingsChange: this.handleSettingsChange
+				onSettingsChange: this.handleSettingsChange,
+				isPanelMounted: () => this.currentShell?.layoutEl.isConnected === true
 			});
 		}
 		init() {
 			injectStyles();
 			this.lifecycle.start();
 			if (this.panelOpen) {
-				this.hydrate(true);
+				this.hydrate();
 				return;
 			}
 			this.syncClosedState();
@@ -3385,15 +3776,11 @@
 			this.history.abort();
 			this.removeInlineToggle();
 			this.clearParsedState();
+			this.hideCurrentSidebar(true);
 		}
 		applySettings(nextSettings) {
-			const alwaysOpenChanged = nextSettings.alwaysOpen !== this.settings.alwaysOpen;
-			const modeChanged = nextSettings.timelineMode !== this.settings.timelineMode;
+			const { alwaysOpenChanged, modeChanged, wasOpen } = this.updateSettingsState(nextSettings);
 			if (!alwaysOpenChanged && !modeChanged) return;
-			const wasOpen = this.panelOpen;
-			this.settings = nextSettings;
-			if (alwaysOpenChanged) this.inlinePanelOverride = null;
-			this.syncPanelOpenState();
 			this.syncInlineToggle(resolveQuickPageContext());
 			if (!this.panelOpen) {
 				if (wasOpen) {
@@ -3403,12 +3790,8 @@
 				this.syncClosedState();
 				return;
 			}
-			if (!wasOpen) {
-				this.hydrate(true);
-				return;
-			}
-			if (!this.currentShell) {
-				this.hydrate(true);
+			if (!wasOpen || !this.currentShell) {
+				this.hydrate();
 				return;
 			}
 			this.syncModeButton(this.currentShell);
@@ -3417,18 +3800,20 @@
 				this.renderStoredTimeline(this.currentShell);
 			}
 		}
-		async hydrate(force = false) {
+		async hydrate(force = false, quickContext = resolveQuickPageContext()) {
 			const serial = ++this.loadSerial;
+			this.clearParsedState();
+			this.currentContext = null;
+			if (this.currentShell) this.currentShell.inlineButton.disabled = true;
 			this.syncSettingsFromStorage();
 			this.pruneDisconnectedShell();
-			const quickContext = resolveQuickPageContext();
 			this.syncContextScope(quickContext);
 			this.syncInlineToggle(quickContext);
 			if (!this.panelOpen) {
 				this.hideCurrentSidebar();
 				return;
 			}
-			const initialContext = resolvePageContext();
+			const initialContext = toSinPageContext(quickContext);
 			const confirmedContext = await this.confirmTrustedContext(initialContext, serial);
 			if (serial !== this.loadSerial || !this.panelOpen) return;
 			const context = confirmedContext ?? initialContext;
@@ -3441,37 +3826,39 @@
 			this.bindShellActions(shell);
 			this.syncModeButton(shell);
 			this.setAsideVisible(shell, true);
+			const safeHistoryUrl = getSafeHistoryUrl(context.historyUrl);
 			if (!context.summaryEl) {
-				this.history.abort();
-				this.clearParsedState();
-				shell.inlineButton.disabled = true;
-				setShellMeta(shell, "Aguardando area de resumo da SIN");
-				setShellState(shell, "A tela ainda nao expôs o resumo da SIN nesta atualizacao.", "warning");
-				renderEmpty(shell, "Espere a pagina terminar de atualizar e, se precisar, feche e abra o painel quando o resumo reaparecer.");
+				this.renderWaitingState(shell, {
+					meta: "Aguardando área de resumo da SIN",
+					message: "A tela ainda não expôs o resumo da SIN nesta atualização.",
+					body: "Espere a página terminar de atualizar e, se precisar, feche e abra o painel quando o resumo reaparecer.",
+					inlineAvailable: false
+				});
 				return;
 			}
-			const safeHistoryUrl = getSafeHistoryUrl(context.historyUrl);
-			shell.inlineButton.disabled = !Boolean(safeHistoryUrl);
+			shell.inlineButton.disabled = true;
 			if (!context.historyIdentity?.absoluteUrl) {
-				this.history.abort();
-				this.clearParsedState();
-				setShellMeta(shell, context.itemId ? `Item ${context.itemId} • aguardando link nativo` : "Aguardando link nativo do acompanhamento");
-				setShellState(shell, "Modo leve: sem link nativo confiavel.", "warning");
-				renderEmpty(shell, "O painel so busca o acompanhamento quando o link nativo estiver visivel nesta tela.");
+				this.renderWaitingState(shell, {
+					meta: context.itemId ? `Item ${context.itemId} • aguardando link nativo` : "Aguardando link nativo do acompanhamento",
+					message: "Modo leve: sem link nativo confiável.",
+					body: "O painel só busca o acompanhamento quando o link nativo estiver visível nesta tela.",
+					inlineAvailable: Boolean(safeHistoryUrl)
+				});
 				return;
 			}
 			if (!confirmedContext || !context.isStable) {
-				this.history.abort();
-				this.clearParsedState();
-				setShellMeta(shell, context.sinId ? `SIN ${context.sinId} • aguardando consistencia` : "Aguardando consistencia da SIN");
-				setShellState(shell, "O contexto ainda nao ficou consistente nesta atualizacao.", "warning");
-				renderEmpty(shell, "Aguarde o proximo refresh da pagina ou feche e abra o painel quando a tela estabilizar.");
+				this.renderWaitingState(shell, {
+					meta: context.sinId ? `SIN ${context.sinId} • aguardando consistência` : "Aguardando consistência da SIN",
+					message: "O contexto ainda não ficou consistente nesta atualização.",
+					body: "Aguarde o próximo refresh da página ou feche e abra o painel quando a tela estabilizar.",
+					inlineAvailable: Boolean(safeHistoryUrl)
+				});
 				return;
 			}
 			this.currentContext = confirmedContext;
-			setShellMeta(shell, confirmedContext.sinId ? `SIN ${confirmedContext.sinId} • historico sob demanda` : "Historico do item carregado sob demanda");
-			setShellState(shell, "Carregando historico...", "default");
-			renderEmpty(shell, "Buscando o conteudo de KM Acompanhamento...");
+			setShellMeta(shell, confirmedContext.sinId ? `SIN ${confirmedContext.sinId} • histórico sob demanda` : "Histórico do item carregado sob demanda");
+			setShellState(shell, "Carregando histórico...", "default");
+			renderEmpty(shell, "Buscando o conteúdo de KM Acompanhamento...");
 			let result;
 			try {
 				result = await this.history.get(confirmedContext, force);
@@ -3480,16 +3867,33 @@
 				result = {
 					mode: "error",
 					timeline: [],
-					diagnostic: "Falha ao buscar ou interpretar o historico.",
+					diagnostic: "Falha ao buscar ou interpretar o histórico.",
 					actionHint: "Feche e abra o painel novamente para tentar de novo."
 				};
 			}
 			if (serial !== this.loadSerial || !this.panelOpen) return;
 			this.renderResult(shell, confirmedContext, result);
 		}
+		renderWaitingState(shell, options) {
+			this.history.abort();
+			this.clearParsedState();
+			shell.inlineButton.disabled = !options.inlineAvailable;
+			setShellMeta(shell, options.meta);
+			setShellState(shell, options.message, "warning");
+			renderEmpty(shell, options.body);
+		}
 		renderResult(shell, context, result) {
-			const safeHistoryUrl = getSafeHistoryUrl(context.historyUrl) || window.location.href;
+			const safeHistoryUrl = getSafeHistoryUrl(context.historyUrl);
+			this.clearParsedState();
+			if (!safeHistoryUrl) {
+				shell.inlineButton.disabled = true;
+				setShellState(shell, "Histórico bloqueado por origem inesperada.", "warning");
+				renderEmpty(shell, "O contexto não possui uma URL confiável de histórico.");
+				return;
+			}
 			this.latestResult = result;
+			this.latestResultScope = this.getContextScopeKey(context);
+			shell.inlineButton.disabled = result.mode === "session-error";
 			if (result.mode === "parsed") {
 				this.latestParsed = {
 					allTimeline: result.timeline,
@@ -3501,42 +3905,39 @@
 				this.renderStoredTimeline(shell);
 				return;
 			}
-			this.clearParsedState();
 			if (result.mode === "session-error") {
-				setShellState(shell, "Sessao expirada ou acesso negado.", "error");
-				renderEmpty(shell, [result.diagnostic, result.actionHint].filter(Boolean).join(" ") || "A sessao do Klassmatt expirou. Recarregue a pagina (F5).");
-				return;
-			}
-			if (result.mode === "blocked" && getSafeHistoryUrl(context.historyUrl)) {
-				setShellState(shell, "Historico bloqueado por seguranca.", "warning");
-				renderIframeFallbackPrompt(shell, result.diagnostic, () => {
-					setShellState(shell, "Carregando visualizacao segura...", "warning");
-					renderIframeFallback(shell, safeHistoryUrl, result.diagnostic, result.inlineHtml, result.inlineBaseUrl);
-				});
+				setShellState(shell, "Sessão expirada ou acesso negado.", "error");
+				renderEmpty(shell, [result.diagnostic, result.actionHint].filter(Boolean).join(" ") || "A sessão do Klassmatt expirou. Recarregue a página (F5).");
 				return;
 			}
 			if (result.mode === "empty") {
-				setShellState(shell, "Nenhum evento encontrado no historico.", "warning");
-				renderEmpty(shell, result.diagnostic || "O historico nao trouxe eventos para este item.");
+				setShellState(shell, "Nenhum evento encontrado no histórico.", "warning");
+				renderEmpty(shell, result.diagnostic || "O histórico não trouxe eventos para este item.");
 				return;
 			}
-			if (result.mode === "iframe" && getSafeHistoryUrl(context.historyUrl)) {
-				setShellState(shell, "Formato nao reconhecido. Visualizacao segura disponivel sob demanda.", "warning");
+			if (result.mode === "blocked" || result.mode === "iframe") {
+				setShellState(shell, result.mode === "blocked" ? "Histórico bloqueado por segurança." : result.diagnostic || "Não foi possível exibir o histórico. Visualização segura disponível sob demanda.", "warning");
 				renderIframeFallbackPrompt(shell, result.diagnostic, () => {
-					setShellState(shell, "Carregando visualizacao segura...", "warning");
-					renderIframeFallback(shell, safeHistoryUrl, result.diagnostic, result.inlineHtml, result.inlineBaseUrl);
+					if (this.latestResult !== result || this.currentShell !== shell || !this.panelOpen || this.latestResultScope !== this.getContextScopeKey(resolveQuickPageContext())) return;
+					setShellState(shell, "Carregando visualização segura...", "warning");
+					renderIframeFallback(shell, {
+						url: safeHistoryUrl,
+						diagnostic: result.diagnostic,
+						rawHtml: result.inlineHtml,
+						baseUrl: result.inlineBaseUrl
+					});
 				});
 				return;
 			}
 			const displayMsg = [result.diagnostic, result.actionHint].filter(Boolean).join(" ");
-			setShellState(shell, result.diagnostic || "Falha ao carregar o historico.", "error");
-			renderEmpty(shell, displayMsg || "Nao foi possivel renderizar o acompanhamento.");
+			setShellState(shell, result.diagnostic || "Falha ao carregar o histórico.", "error");
+			renderEmpty(shell, displayMsg || "Não foi possível renderizar o acompanhamento.");
 		}
 		renderStoredTimeline(shell, appendFrom) {
 			if (!this.latestParsed) return;
 			const visibleTimeline = this.getVisibleTimeline();
 			if (visibleTimeline.length === 0) {
-				setShellState(shell, "Nenhum comentario amarelo encontrado.", "warning");
+				setShellState(shell, "Nenhum comentário amarelo encontrado.", "warning");
 				renderEmpty(shell, "Ative o modo Tudo para ver o acompanhamento completo deste item.");
 				return;
 			}
@@ -3551,10 +3952,10 @@
 				timeline: renderedTimeline,
 				loadedCount,
 				totalCount: visibleTimeline.length,
-				onLoadMore: renderedTimeline.length < visibleTimeline.length ? this.handleLoadMoreClick : null
+				onLoadMore: loadedCount < visibleTimeline.length ? this.handleLoadMoreClick : null
 			};
 			if (appendFrom === void 0) renderTimeline(shell, model);
-			else appendTimeline(shell, { ...model });
+			else appendTimeline(shell, model);
 		}
 		ensureCurrentShell(viewRoot) {
 			if (this.currentShell && this.currentViewRoot === viewRoot && this.currentShell.layoutEl.isConnected) return this.currentShell;
@@ -3576,6 +3977,11 @@
 		syncPanelOpenState() {
 			this.panelOpen = this.inlinePanelOverride ?? this.settings.alwaysOpen;
 		}
+		isLatestResultFor(context) {
+			if (!this.latestResult) return false;
+			const scope = this.getContextScopeKey(context);
+			return scope === this.latestResultScope && scope === this.getContextScopeKey(resolveQuickPageContext());
+		}
 		getContextScopeKey(context) {
 			const identityScope = context.historyIdentity?.fingerprint || context.historyUrl || context.sinId || context.summarySinId || null;
 			if (!identityScope && !context.itemId) return null;
@@ -3588,8 +3994,8 @@
 			this.currentContextKey = nextContextKey;
 			this.syncPanelOpenState();
 		}
-		syncInlineToggle(_context = resolveQuickPageContext()) {
-			const linkEl = _context.linkEl;
+		syncInlineToggle(context = resolveQuickPageContext()) {
+			const linkEl = context.linkEl;
 			const parent = linkEl?.parentElement;
 			if (!linkEl || !parent) {
 				this.removeInlineToggle();
@@ -3628,7 +4034,7 @@
 			const mode = this.settings.timelineMode;
 			shell.modeButton.dataset.mode = mode;
 			shell.modeButton.textContent = mode === "all" ? "Amarelos" : "Tudo";
-			shell.modeButton.title = mode === "all" ? "Clique para mostrar somente os comentarios amarelos" : "Clique para mostrar todo o acompanhamento";
+			shell.modeButton.title = mode === "all" ? "Clique para mostrar somente os comentários amarelos" : "Clique para mostrar todo o acompanhamento";
 		}
 		setAsideVisible(shell, visible) {
 			shell.asideEl.hidden = !visible;
@@ -3637,7 +4043,7 @@
 		async confirmTrustedContext(context, serial) {
 			if (context.isStable && context.historyIdentity?.fingerprint) return context;
 			await new Promise((resolve) => {
-				window.setTimeout(resolve, 140);
+				window.setTimeout(resolve, CONTEXT_CONFIRM_DELAY_MS);
 			});
 			if (serial !== this.loadSerial || !this.panelOpen) return null;
 			const secondRead = resolvePageContext();
@@ -3665,10 +4071,7 @@
 				this.currentShell.asideEl.hidden = true;
 				this.currentShell.layoutEl.classList.add("km-sin-collapsed");
 			}
-			if (this.currentShell && !this.currentShell.layoutEl.isConnected) {
-				this.currentShell = null;
-				this.currentViewRoot = null;
-			}
+			this.pruneDisconnectedShell();
 		}
 		pruneDisconnectedShell() {
 			if (this.currentShell && !this.currentShell.layoutEl.isConnected) {
@@ -3678,13 +4081,25 @@
 			}
 		}
 		syncSettingsFromStorage() {
-			const storedSettings = loadSettings();
-			this.settings = storedSettings;
+			this.updateSettingsState(loadSettings());
+		}
+		updateSettingsState(nextSettings) {
+			const alwaysOpenChanged = nextSettings.alwaysOpen !== this.settings.alwaysOpen;
+			const modeChanged = nextSettings.timelineMode !== this.settings.timelineMode;
+			const wasOpen = this.panelOpen;
+			this.settings = nextSettings;
+			if (alwaysOpenChanged) this.inlinePanelOverride = null;
 			this.syncPanelOpenState();
+			return {
+				alwaysOpenChanged,
+				modeChanged,
+				wasOpen
+			};
 		}
 		clearParsedState() {
 			this.latestParsed = null;
 			this.latestResult = null;
+			this.latestResultScope = null;
 			this.renderedCount = 0;
 		}
 		getVisibleTimeline() {
@@ -3692,8 +4107,8 @@
 			return this.settings.timelineMode === "yellow-only" ? this.latestParsed.yellowTimeline : this.latestParsed.allTimeline;
 		}
 		buildTimelineSummary(loadedCount, totalVisible) {
-			if (!this.latestParsed) return "Historico carregado.";
-			if (this.settings.timelineMode === "yellow-only") return loadedCount < totalVisible ? `Exibindo ${loadedCount} de ${totalVisible} evento(s) com comentario amarelo` : `Exibindo ${totalVisible} evento(s) com comentario amarelo`;
+			if (!this.latestParsed) return "Histórico carregado.";
+			if (this.settings.timelineMode === "yellow-only") return loadedCount < totalVisible ? `Exibindo ${loadedCount} de ${totalVisible} evento(s) com comentário amarelo` : `Exibindo ${totalVisible} evento(s) com comentário amarelo`;
 			const totalEventos = this.latestParsed.result.summary.totalEventos;
 			const totalYellowEvents = this.latestParsed.result.summary.totalYellowEvents;
 			if (loadedCount < totalVisible) return totalYellowEvents > 0 ? `Exibindo ${loadedCount} de ${totalEventos} evento(s) (${totalYellowEvents} com amarelo)` : `Exibindo ${loadedCount} de ${totalEventos} evento(s) da SIN`;
@@ -3701,7 +4116,12 @@
 		}
 	};
 	var SUPPORTED_ITEM_PATHS = [/\/SIN_Item_Edita\.aspx$/i, /\/ITEM_Edita\.aspx$/i];
-	var CONTEXT_HINT_SELECTOR = "#UpdatePanel1, .kl-view, #DV_Resumo_sin, #hlkObs, #hButAcompanhamentoSIN";
+	var CONTEXT_HINT_SELECTOR = [
+		PAGE_SELECTORS.updatePanel,
+		PAGE_SELECTORS.view,
+		PAGE_SELECTORS.summary,
+		PAGE_SELECTORS.historyLinks
+	].join(", ");
 	function isSupportedItemPath(pathname) {
 		return SUPPORTED_ITEM_PATHS.some((pattern) => pattern.test(String(pathname || "")));
 	}
@@ -3710,13 +4130,118 @@
 		if (!isSupportedItemPath(pathname)) return false;
 		return Boolean(doc.querySelector(CONTEXT_HINT_SELECTOR));
 	}
-	var STYLE_ID = "km-unspsc-quick-style";
+	function asPlain(raw) {
+		return {
+			kind: "plain",
+			raw,
+			text: raw
+		};
+	}
+	function buildNestingDepth(text) {
+		const depthAt = new Uint16Array(text.length + 1);
+		let depth = 0;
+		for (let index = 0; index < text.length; index++) {
+			depthAt[index] = depth;
+			const char = text[index];
+			if (char === "(" || char === "[" || char === "{") depth++;
+			else if (char === ")" || char === "]" || char === "}") depth = Math.max(0, depth - 1);
+		}
+		depthAt[text.length] = depth;
+		return depthAt;
+	}
+	function collectMarkerCandidates(text) {
+		const markerPattern = /(?:^|[\s:.;])((?:-+)(?:\s+-+)*)\s+/g;
+		const depthAt = buildNestingDepth(text);
+		const candidates = [];
+		let match;
+		while ((match = markerPattern.exec(text)) !== null) {
+			const group = match[1];
+			const groupOffset = match[0].indexOf(group);
+			const markerStart = match.index + groupOffset;
+			if (depthAt[markerStart] > 0) continue;
+			const runs = group.split(/\s+/);
+			let level = 0;
+			for (const run of runs) {
+				if (!/^-+$/.test(run) || run.length > 6) return null;
+				level = Math.max(level, run.length);
+			}
+			candidates.push({
+				markerStart,
+				contentStart: markerPattern.lastIndex,
+				level
+			});
+		}
+		return candidates;
+	}
+	function parseNcmDescription(input) {
+		const raw = String(input ?? "").replace(/\r\n?/g, "\n").trim();
+		if (!raw) return asPlain("");
+		const text = raw.replace(/\s+/g, " ").trim();
+		const candidates = collectMarkerCandidates(text);
+		if (!candidates || candidates.length === 0) return asPlain(raw);
+		let firstIndex = -1;
+		let punctuationFallback = -1;
+		for (let index = 0; index < candidates.length; index++) {
+			const candidate = candidates[index];
+			if (candidate.level !== 1) continue;
+			const prefix = text.slice(0, candidate.markerStart).trim();
+			if (!prefix) continue;
+			if (/[.:;]$/.test(prefix)) {
+				firstIndex = index;
+				break;
+			}
+			if (punctuationFallback === -1) punctuationFallback = index;
+		}
+		if (firstIndex === -1) firstIndex = punctuationFallback;
+		if (firstIndex === -1) return asPlain(raw);
+		const first = candidates[firstIndex];
+		const baseText = text.slice(0, first.markerStart).trim();
+		if (!baseText) return asPlain(raw);
+		const markers = [{
+			...first,
+			level: 1
+		}];
+		let previous = markers[0];
+		for (let index = firstIndex + 1; index < candidates.length; index++) {
+			const candidate = candidates[index];
+			const previousText = text.slice(previous.contentStart, candidate.markerStart).trim();
+			let level = candidate.level;
+			if (previousText.endsWith(":")) level = Math.max(level, previous.level + 1);
+			if (level <= previous.level) continue;
+			if (level > 6) return asPlain(raw);
+			previous = {
+				...candidate,
+				level
+			};
+			markers.push(previous);
+		}
+		const root = {
+			level: 0,
+			text: baseText,
+			children: []
+		};
+		let parent = root;
+		for (let index = 0; index < markers.length; index++) {
+			const end = index + 1 < markers.length ? markers[index + 1].markerStart : text.length;
+			const segmentText = text.slice(markers[index].contentStart, end).trim();
+			if (!segmentText) return asPlain(raw);
+			const node = {
+				level: markers[index].level,
+				text: segmentText,
+				children: []
+			};
+			parent.children.push(node);
+			parent = node;
+		}
+		return {
+			kind: "tree",
+			raw,
+			root
+		};
+	}
 	var QUICK_SELECTOR = "[data-km-unspsc-quick=\"1\"]";
 	var OWNED_SELECTOR = `${QUICK_SELECTOR}, [data-km-unspsc-toast="1"]`;
-	var DEFAULT_TIMEOUT_MS = 15e3;
-	var DEFAULT_AUTO_SUBMIT_DELAY_MS = 180;
-	var PENDING_KEY = "km_unspsc_pending_v1";
-	var SELECTORS = {
+	var UNSPSC_SELECTORS = {
 		nativeCode: "input#txtCodUNSPSC, input[name$=\"$txtCodUNSPSC\"]",
 		nativeValue: "input#txtUNSPSC, input[name$=\"$txtUNSPSC\"]",
 		nativeLookup: "input#ibutUNSPSC, input[name$=\"$ibutUNSPSC\"]",
@@ -3727,26 +4252,32 @@
 		modalClose: "input[name$=\"$butFechar\"], input#butFechar",
 		modalCancel: "input[name$=\"$butCancelar\"], input#butCancelar"
 	};
-	var UnspscFlowError = class extends Error {
-		code;
-		constructor(code) {
-			super("UNSPSC_" + code);
-			this.code = code;
-		}
-	};
 	function isUsableElement(element) {
-		if (!element.isConnected || element.hidden) return false;
-		const style = (element.getAttribute("style") || "").toLowerCase();
-		if (/\bdisplay\s*:\s*none\b/.test(style)) return false;
-		if (/\bvisibility\s*:\s*hidden\b/.test(style)) return false;
-		return !element.closest("[hidden]");
+		return element.isConnected && !isHiddenElement(element);
+	}
+	function getCurrentItemScope() {
+		const url = new URL(window.location.href);
+		const fieldId = Array.from(document.querySelectorAll("#txtNumero, input[name$=\"txtNumero\"]")).find((input) => isUsableElement(input))?.value.trim();
+		const itemId = getSearchParamInsensitive(url, "IdItem") || fieldId;
+		return itemId && /^\d+$/.test(itemId) ? `${url.origin}${url.pathname.toLowerCase()}|${itemId}${fieldId ? `|field=${fieldId}` : ""}` : null;
+	}
+	function findUnspscModal() {
+		const codeInputs = Array.from(document.querySelectorAll(UNSPSC_SELECTORS.modalCode));
+		for (const codeInput of codeInputs) {
+			const table = codeInput.closest("table");
+			if (table && isUsableElement(codeInput) && table.querySelector(UNSPSC_SELECTORS.modalSearch) && table.querySelector(UNSPSC_SELECTORS.modalClose)) return table;
+		}
+		return null;
+	}
+	function markUnspscModal(modal) {
+		if (modal) modal.dataset.kmUnspscModal = "1";
 	}
 	function findNativeUnspscElements() {
-		const values = Array.from(document.querySelectorAll(SELECTORS.nativeValue));
+		const values = Array.from(document.querySelectorAll(UNSPSC_SELECTORS.nativeValue));
 		const modal = findUnspscModal();
 		for (const value of values) {
 			if (!value.readOnly || !isUsableElement(value) || modal?.contains(value)) continue;
-			const lookup = (value.parentElement ?? document).querySelector(SELECTORS.nativeLookup) ?? document.querySelector(SELECTORS.nativeLookup);
+			const lookup = (value.parentElement ?? document).querySelector(UNSPSC_SELECTORS.nativeLookup) ?? document.querySelector(UNSPSC_SELECTORS.nativeLookup);
 			if (lookup && isUsableElement(lookup)) return {
 				value,
 				lookup
@@ -3754,27 +4285,55 @@
 		}
 		return null;
 	}
-	function findUnspscModal() {
-		const codeInputs = Array.from(document.querySelectorAll(SELECTORS.modalCode));
-		for (const codeInput of codeInputs) {
-			const table = codeInput.closest("table");
-			if (table && isUsableElement(codeInput) && table.querySelector(SELECTORS.modalSearch) && table.querySelector(SELECTORS.modalClose)) return table;
+	function hasNativeUnspscCodeInput() {
+		return Array.from(document.querySelectorAll(UNSPSC_SELECTORS.nativeCode)).some((input) => isUsableElement(input));
+	}
+	function normalizeUnspscCode(value) {
+		return String(value || "").replace(/\D/g, "");
+	}
+	function extractCurrentCode(value) {
+		return value.match(/^\s*(\d{8})(?:\D|$)/)?.[1] || "";
+	}
+	function setInputValue(input, value) {
+		const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+		if (setter) setter.call(input, value);
+		else input.value = value;
+		input.dispatchEvent(new Event("input", { bubbles: true }));
+		input.dispatchEvent(new Event("change", { bubbles: true }));
+	}
+	function snapshotElement(element) {
+		return {
+			element: element ?? null,
+			child: element?.firstElementChild,
+			text: element?.textContent
+		};
+	}
+	function hasElementChanged(snapshot, element) {
+		return (element ?? null) !== snapshot.element || element?.firstElementChild !== snapshot.child || element?.textContent !== snapshot.text;
+	}
+	function findExactResult(code) {
+		const grid = findUnspscModal()?.querySelector(UNSPSC_SELECTORS.modalGrid);
+		if (!grid) return null;
+		for (const row of grid.querySelectorAll("tr")) {
+			if (normalizeUnspscCode(Array.from(row.querySelectorAll("a, span, td")).find((element) => element.id === "lbCodigo" || /\$lbCodigo$/.test(element.getAttribute("name") || ""))?.textContent || "") !== code) continue;
+			const selector = row.querySelector("input[name$=\"$ckSelUNSPSC\"], input[id$=\"ckSelUNSPSC\"]");
+			if (selector) return selector;
 		}
 		return null;
-	}
-	function markUnspscModal(modal) {
-		if (modal) modal.dataset.kmUnspscModal = "1";
 	}
 	function observeUnspscChanges(onChange) {
 		let disposed = false;
 		let scheduled = false;
 		let roots = [];
-		const selector = Object.values(SELECTORS).join(", ");
+		const selector = Object.values(UNSPSC_SELECTORS).join(", ");
 		const isOwned = (node) => {
 			const element = node instanceof Element ? node : node.parentElement;
 			return Boolean(element?.closest(OWNED_SELECTOR));
 		};
-		const notify = () => {
+		const local = new MutationObserver((records) => {
+			if (records.some((record) => !isOwned(record.target))) notify();
+		});
+		function notify() {
 			if (scheduled || disposed) return;
 			scheduled = true;
 			queueMicrotask(() => {
@@ -3783,13 +4342,10 @@
 				bindLocalRoots();
 				onChange();
 			});
-		};
-		const local = new MutationObserver((records) => {
-			if (records.some((record) => !isOwned(record.target))) notify();
-		});
-		const bindLocalRoots = () => {
+		}
+		function bindLocalRoots() {
 			const value = findNativeUnspscElements()?.value;
-			const code = document.querySelector(SELECTORS.nativeCode);
+			const code = document.querySelector(UNSPSC_SELECTORS.nativeCode);
 			const scope = (element) => {
 				if (!element) return null;
 				const parent = element.closest("table") ?? element.parentElement;
@@ -3816,7 +4372,7 @@
 					"hidden"
 				]
 			});
-		};
+		}
 		const replacements = new MutationObserver((records) => {
 			if (records.some((record) => [...record.addedNodes, ...record.removedNodes].some((node) => {
 				if (!(node instanceof Element) || isOwned(node)) return false;
@@ -3834,18 +4390,640 @@
 			local.disconnect();
 		};
 	}
-	function hasNativeUnspscCodeInput() {
-		return Array.from(document.querySelectorAll(SELECTORS.nativeCode)).some((input) => isUsableElement(input));
+	var STYLE_ID$1 = "km-ncm-assist-style";
+	var OWN_ROOT_SELECTOR = "[data-km-ncm-root=\"1\"]";
+	var STATE_KEY = "km_ncm_fiscal_auto_v1";
+	var DEFAULT_INPUT_IDLE_DELAY_MS = 350;
+	var DEFAULT_SYNC_DELAY_MS = 60;
+	var NCM_INPUT_SELECTOR = [
+		"input#txtNCMTIPI",
+		"input[name$=\"txtNCMTIPI\"]",
+		"input#txtNCMTipi",
+		"input[name$=\"txtNCMTipi\"]",
+		"input#txtNCM",
+		"input[name$=\"txtNCM\"]",
+		"input#txtCodNCM",
+		"input[name$=\"txtCodNCM\"]",
+		"input#txtCodigoNCM",
+		"input[name$=\"txtCodigoNCM\"]"
+	].join(", ");
+	var NCM_DESCRIPTION_SELECTOR = [
+		"textarea#txtDescricaNCM",
+		"textarea[name$=\"txtDescricaNCM\"]",
+		"textarea[id$=\"txtDescricaNCM\"]"
+	].join(", ");
+	var FISCAL_TAB_SELECTOR = [
+		"a#lbutSelMenu",
+		"a[id$=\"lbutSelMenu\"]",
+		"a.AtalhoSequencial"
+	].join(", ");
+	function normalizeNcmCode(value) {
+		return String(value ?? "").replace(/\D/g, "");
 	}
-	function extractCurrentCode(value) {
-		return value.match(/^\s*(\d{8})(?:\D|$)/)?.[1] || "";
+	function isCompleteNcmCode(value) {
+		return /^\d{8}$/.test(value);
 	}
-	function setInputValue(input, value) {
-		const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
-		if (setter) setter.call(input, value);
-		else input.value = value;
-		input.dispatchEvent(new Event("input", { bubbles: true }));
-		input.dispatchEvent(new Event("change", { bubbles: true }));
+	function getNcmScope() {
+		const itemScope = getCurrentItemScope();
+		if (itemScope) return itemScope;
+		try {
+			const url = new URL(window.location.href);
+			return `${url.origin}${url.pathname.toLowerCase()}|sem-item`;
+		} catch {
+			return `${window.location.origin}${window.location.pathname.toLowerCase()}|sem-item`;
+		}
+	}
+	function readStoredState() {
+		try {
+			const raw = sessionStorage.getItem(STATE_KEY);
+			if (!raw) return null;
+			const parsed = JSON.parse(raw);
+			if (typeof parsed.ncm === "string" && isCompleteNcmCode(parsed.ncm) && typeof parsed.scope === "string") return {
+				ncm: parsed.ncm,
+				scope: parsed.scope
+			};
+		} catch {}
+		return null;
+	}
+	function writeStoredState(state) {
+		try {
+			sessionStorage.setItem(STATE_KEY, JSON.stringify(state));
+		} catch {}
+	}
+	function removeStoredState(state) {
+		try {
+			const stored = readStoredState();
+			if (stored && stored.ncm === state.ncm && stored.scope === state.scope) sessionStorage.removeItem(STATE_KEY);
+		} catch {}
+	}
+	function findNcmInput() {
+		return Array.from(document.querySelectorAll(NCM_INPUT_SELECTOR)).filter((input) => !input.closest(OWN_ROOT_SELECTOR) && input.type !== "hidden" && input.type !== "button" && input.type !== "submit" && !input.disabled).find((input) => isUsableElement(input)) ?? null;
+	}
+	function findFiscalTabLink() {
+		const links = Array.from(document.querySelectorAll(FISCAL_TAB_SELECTOR));
+		for (const link of links) {
+			if (link.closest(OWN_ROOT_SELECTOR) || !isUsableElement(link)) continue;
+			const id = link.id || "";
+			const href = link.getAttribute("href") || "";
+			if (!normalizeTextNoAccent(link.textContent || "").startsWith("fiscal")) continue;
+			const isMenuTab = /lbutSelMenu$/i.test(id) || /lbutSelMenu/i.test(href);
+			const hasPostBack = /__doPostBack|javascript:/i.test(href);
+			if (isMenuTab && hasPostBack) return link;
+		}
+		return null;
+	}
+	function findDescriptionTextareaByLabel() {
+		const labels = Array.from(document.querySelectorAll("label, td, th, span"));
+		for (const label of labels) {
+			if (label.closest(OWN_ROOT_SELECTOR)) continue;
+			if (normalizeTextNoAccent(label.textContent || "").replace(/:\s*$/, "") !== "classificacao") continue;
+			const forId = label.getAttribute("for");
+			const associated = forId ? document.getElementById(forId) : null;
+			if (associated instanceof HTMLTextAreaElement) return associated;
+			const textarea = (label.closest("tr") ?? label.parentElement)?.querySelector("textarea");
+			if (textarea) return textarea;
+		}
+		return null;
+	}
+	function findNcmDescriptionTextarea() {
+		const primary = Array.from(document.querySelectorAll(NCM_DESCRIPTION_SELECTOR)).filter((textarea) => !textarea.closest(OWN_ROOT_SELECTOR));
+		if (primary.length > 0) return primary.find((textarea) => isUsableElement(textarea)) ?? primary[0];
+		return findDescriptionTextareaByLabel();
+	}
+	function isOwnUiMutation(record) {
+		if ((record.target instanceof Element ? record.target : record.target.parentElement)?.closest(OWN_ROOT_SELECTOR)) return true;
+		if (record.type !== "childList") return false;
+		const nodes = [...record.addedNodes, ...record.removedNodes];
+		if (nodes.length === 0) return false;
+		return nodes.every((node) => {
+			const element = node instanceof Element ? node : node.parentElement;
+			return Boolean(element?.matches(OWN_ROOT_SELECTOR) || element?.closest(OWN_ROOT_SELECTOR));
+		});
+	}
+	function buildNcmTreeList(nodes, className) {
+		const list = document.createElement("ul");
+		list.className = className;
+		nodes.forEach((node, index) => {
+			const item = document.createElement("li");
+			item.className = "km-ncm-node";
+			item.dataset.level = String(node.level);
+			const row = document.createElement("div");
+			row.className = "km-ncm-row";
+			if (node.level > 0) {
+				const connector = document.createElement("span");
+				connector.className = "km-ncm-connector";
+				connector.setAttribute("aria-hidden", "true");
+				connector.textContent = index === nodes.length - 1 ? "└─" : "├─";
+				row.appendChild(connector);
+			}
+			const badge = document.createElement("span");
+			badge.className = `km-ncm-badge km-ncm-badge-level-${Math.min(node.level, 3)}`;
+			badge.textContent = node.level === 0 ? "Posição" : `Subnível ${node.level}`;
+			const text = document.createElement("span");
+			text.className = "km-ncm-text";
+			text.textContent = node.text;
+			row.append(badge, text);
+			item.appendChild(row);
+			if (node.children.length > 0) item.appendChild(buildNcmTreeList(node.children, "km-ncm-children"));
+			list.appendChild(item);
+		});
+		return list;
+	}
+	function buildNcmCard(parsed, onToggle) {
+		const host = document.createElement("div");
+		host.className = "km-ncm-card";
+		host.dataset.kmNcmRoot = "1";
+		host.setAttribute("role", "region");
+		host.setAttribute("aria-label", "Classificação NCM");
+		const head = document.createElement("div");
+		head.className = "km-ncm-head";
+		const heading = document.createElement("div");
+		heading.className = "km-ncm-heading";
+		const eyebrow = document.createElement("span");
+		eyebrow.className = "km-ncm-eyebrow";
+		eyebrow.textContent = "TIPI / SH";
+		const title = document.createElement("span");
+		title.className = "km-ncm-title";
+		title.textContent = "Classificação NCM";
+		heading.append(eyebrow, title);
+		const toggleButton = document.createElement("button");
+		toggleButton.type = "button";
+		toggleButton.className = "km-ncm-toggle-btn";
+		toggleButton.addEventListener("click", onToggle);
+		const body = document.createElement("div");
+		body.className = "km-ncm-body";
+		if (parsed.kind === "tree") body.appendChild(buildNcmTreeList([parsed.root], "km-ncm-tree"));
+		else {
+			const plain = document.createElement("p");
+			plain.className = "km-ncm-plain";
+			plain.textContent = parsed.text;
+			body.appendChild(plain);
+		}
+		head.append(heading, toggleButton);
+		host.append(head, body);
+		return {
+			host,
+			toggleButton
+		};
+	}
+	var NcmAssistApp = class {
+		hookAspNet;
+		inputIdleDelayMs;
+		syncDelayMs;
+		active = false;
+		observer = null;
+		destroyAspNet = null;
+		syncTimer = 0;
+		inputIdleTimer = 0;
+		pendingNcm = null;
+		memoryState = null;
+		textarea = null;
+		host = null;
+		toggleButton = null;
+		renderedValue = null;
+		showOriginal = false;
+		constructor(options = {}) {
+			this.hookAspNet = options.hookAspNet ?? true;
+			this.inputIdleDelayMs = options.inputIdleDelayMs ?? DEFAULT_INPUT_IDLE_DELAY_MS;
+			this.syncDelayMs = options.syncDelayMs ?? DEFAULT_SYNC_DELAY_MS;
+		}
+		init() {
+			if (this.active) return;
+			this.active = true;
+			this.injectStyles();
+			this.bindDocumentEvents();
+			this.bindObserver();
+			if (this.hookAspNet) this.destroyAspNet = subscribeAspNetEndRequest(() => this.scheduleSync());
+			this.sync();
+		}
+		destroy() {
+			this.active = false;
+			this.pendingNcm = null;
+			this.clearInputIdleTimer();
+			if (this.syncTimer) {
+				window.clearTimeout(this.syncTimer);
+				this.syncTimer = 0;
+			}
+			this.observer?.disconnect();
+			this.observer = null;
+			this.destroyAspNet?.();
+			this.destroyAspNet = null;
+			this.unbindDocumentEvents();
+			this.cleanupHost();
+		}
+		handleInput = (event) => {
+			const input = this.getNcmInputFromEvent(event);
+			if (!input) return;
+			this.clearInputIdleTimer();
+			if (!isCompleteNcmCode(normalizeNcmCode(input.value))) return;
+			this.inputIdleTimer = window.setTimeout(() => {
+				this.inputIdleTimer = 0;
+				const current = findNcmInput() ?? (input.isConnected ? input : null);
+				if (current) this.requestFiscalClick(current.value);
+			}, this.inputIdleDelayMs);
+		};
+		handleCommit = (event) => {
+			const input = this.getNcmInputFromEvent(event);
+			if (!input) return;
+			this.clearInputIdleTimer();
+			this.requestFiscalClick(input.value);
+		};
+		handleToggleClick = (event) => {
+			event.preventDefault();
+			event.stopPropagation();
+			if (!this.active || !this.host) return;
+			this.showOriginal = !this.showOriginal;
+			this.applyToggleState();
+		};
+		bindDocumentEvents() {
+			document.addEventListener("input", this.handleInput, true);
+			document.addEventListener("change", this.handleCommit, true);
+			document.addEventListener("focusout", this.handleCommit, true);
+		}
+		unbindDocumentEvents() {
+			document.removeEventListener("input", this.handleInput, true);
+			document.removeEventListener("change", this.handleCommit, true);
+			document.removeEventListener("focusout", this.handleCommit, true);
+		}
+		clearInputIdleTimer() {
+			if (!this.inputIdleTimer) return;
+			window.clearTimeout(this.inputIdleTimer);
+			this.inputIdleTimer = 0;
+		}
+		getNcmInputFromEvent(event) {
+			const target = event.target;
+			if (!(target instanceof HTMLInputElement)) return null;
+			if (!target.matches(NCM_INPUT_SELECTOR) || target.closest(OWN_ROOT_SELECTOR)) return null;
+			return target;
+		}
+		readProcessedNcm(scope) {
+			if (this.memoryState?.scope === scope) return this.memoryState.ncm;
+			const stored = readStoredState();
+			if (stored?.scope === scope) {
+				this.memoryState = stored;
+				return stored.ncm;
+			}
+			return null;
+		}
+		markProcessed(ncm, scope) {
+			const state = {
+				ncm,
+				scope
+			};
+			this.memoryState = state;
+			writeStoredState(state);
+		}
+		rollbackProcessed(ncm, scope) {
+			if (this.memoryState?.ncm === ncm && this.memoryState.scope === scope) this.memoryState = null;
+			removeStoredState({
+				ncm,
+				scope
+			});
+		}
+		requestFiscalClick(rawValue) {
+			let ncm = normalizeNcmCode(rawValue);
+			if (!isCompleteNcmCode(ncm)) return;
+			const input = findNcmInput();
+			if (input) {
+				const current = normalizeNcmCode(input.value);
+				if (isCompleteNcmCode(current)) ncm = current;
+			}
+			const scope = getNcmScope();
+			if (this.readProcessedNcm(scope) === ncm) {
+				this.pendingNcm = null;
+				return;
+			}
+			const link = findFiscalTabLink();
+			if (!link) {
+				this.pendingNcm = ncm;
+				return;
+			}
+			this.clickFiscalTab(link, ncm, scope);
+		}
+		clickFiscalTab(link, ncm, scope) {
+			this.markProcessed(ncm, scope);
+			this.pendingNcm = null;
+			try {
+				link.click();
+			} catch {
+				this.rollbackProcessed(ncm, scope);
+			}
+		}
+		flushPendingClick() {
+			const ncm = this.pendingNcm;
+			if (!ncm) return;
+			const input = findNcmInput();
+			if (!input) return;
+			const current = normalizeNcmCode(input.value);
+			if (current !== ncm) {
+				this.pendingNcm = null;
+				if (isCompleteNcmCode(current)) this.requestFiscalClick(current);
+				return;
+			}
+			const scope = getNcmScope();
+			if (this.readProcessedNcm(scope) === ncm) {
+				this.pendingNcm = null;
+				return;
+			}
+			const link = findFiscalTabLink();
+			if (!link) return;
+			this.clickFiscalTab(link, ncm, scope);
+		}
+		syncHierarchy() {
+			const tracked = this.textarea;
+			const textarea = tracked && tracked.isConnected ? tracked : findNcmDescriptionTextarea();
+			if (!textarea) {
+				this.cleanupHost();
+				return;
+			}
+			const value = textarea.value;
+			if (!value.trim()) {
+				this.cleanupHost();
+				return;
+			}
+			if (!Boolean(this.host?.isConnected && this.textarea === textarea && this.host.nextElementSibling === textarea)) {
+				this.cleanupHost();
+				if (!isUsableElement(textarea)) return;
+				this.createCard(textarea, value);
+				return;
+			}
+			if (this.renderedValue !== value) {
+				this.cleanupHost();
+				this.createCard(textarea, value);
+			}
+		}
+		createCard(textarea, value) {
+			const parent = textarea.parentNode;
+			if (!parent) return;
+			const { host, toggleButton } = buildNcmCard(parseNcmDescription(value), this.handleToggleClick);
+			parent.insertBefore(host, textarea);
+			this.textarea = textarea;
+			this.host = host;
+			this.toggleButton = toggleButton;
+			this.renderedValue = value;
+			this.showOriginal = false;
+			this.applyToggleState();
+		}
+		applyToggleState() {
+			if (!this.host || !this.toggleButton) return;
+			this.host.classList.toggle("km-ncm-show-original", this.showOriginal);
+			const label = this.showOriginal ? "Ver árvore" : "Ver texto original";
+			this.toggleButton.textContent = label;
+			this.toggleButton.title = this.showOriginal ? "Voltar para a visualização em árvore" : "Exibir o texto original completo da classificação";
+			this.toggleButton.setAttribute("aria-pressed", String(this.showOriginal));
+		}
+		cleanupHost() {
+			if (this.host?.isConnected) this.host.remove();
+			this.host = null;
+			this.toggleButton = null;
+			this.textarea = null;
+			this.renderedValue = null;
+			this.showOriginal = false;
+		}
+		scheduleSync() {
+			if (!this.active || this.syncTimer) return;
+			this.syncTimer = window.setTimeout(() => {
+				this.syncTimer = 0;
+				this.sync();
+			}, this.syncDelayMs);
+		}
+		sync() {
+			if (!this.active) return;
+			this.syncHierarchy();
+			this.flushPendingClick();
+		}
+		bindObserver() {
+			const observeRoot = document.body ?? document.documentElement;
+			if (!observeRoot) return;
+			this.observer = new MutationObserver((records) => {
+				if (records.some((record) => !isOwnUiMutation(record))) this.scheduleSync();
+			});
+			this.observer.observe(observeRoot, {
+				childList: true,
+				subtree: true,
+				characterData: true,
+				attributes: true,
+				attributeFilter: [
+					"class",
+					"style",
+					"hidden",
+					"aria-hidden",
+					"value"
+				]
+			});
+		}
+		injectStyles() {
+			injectStyleOnce(STYLE_ID$1, `
+      .km-ncm-card {
+        box-sizing: border-box;
+        display: block;
+        width: 100%;
+        max-width: 100%;
+        margin: 8px 0 4px;
+        color: #172033;
+        font-family: "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif;
+        font-size: 13px;
+        font-weight: 400;
+        line-height: 1.5;
+        text-align: left;
+        letter-spacing: normal;
+        text-transform: none;
+        color-scheme: light;
+        background: linear-gradient(180deg, #ffffff 0%, #f6f9fe 100%);
+        border: 1px solid #cbd9ea;
+        border-radius: 14px;
+        box-shadow: 0 8px 22px rgba(23, 32, 51, .10), inset 0 1px 0 rgba(255, 255, 255, .9);
+        overflow: hidden;
+        position: relative;
+      }
+      .km-ncm-card * { box-sizing: border-box; }
+      .km-ncm-card[data-km-ncm-root="1"]:not(.km-ncm-show-original) + textarea {
+        display: none !important;
+      }
+      .km-ncm-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        flex-wrap: wrap;
+        margin: 0;
+        padding: 9px 12px;
+        border-bottom: 1px solid #e1e9f3;
+        background: linear-gradient(90deg, #f1f7ff 0%, #fbfdff 60%, #f5faff 100%);
+      }
+      .km-ncm-card.km-ncm-show-original .km-ncm-head {
+        border-bottom-color: transparent;
+      }
+      .km-ncm-heading {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        min-width: 0;
+        flex: 1 1 auto;
+      }
+      .km-ncm-eyebrow {
+        display: inline-flex;
+        align-items: center;
+        flex: 0 0 auto;
+        margin: 0;
+        padding: 2px 6px;
+        border-radius: 6px;
+        background: #1f4e8c;
+        color: #ffffff;
+        font-size: 9px;
+        font-weight: 700;
+        line-height: 1.4;
+        letter-spacing: .08em;
+        white-space: nowrap;
+      }
+      .km-ncm-title {
+        margin: 0;
+        color: #1b2b44;
+        font-size: 12px;
+        font-weight: 700;
+        line-height: 1.35;
+        letter-spacing: .02em;
+      }
+      .km-ncm-toggle-btn {
+        flex: 0 0 auto;
+        margin: 0;
+        padding: 4px 10px;
+        border: 1px solid #bfd0e5;
+        border-radius: 999px;
+        background: #ffffff;
+        color: #24466f;
+        font-family: inherit;
+        font-size: 11px;
+        font-weight: 600;
+        line-height: 1.35;
+        white-space: nowrap;
+        cursor: pointer;
+        transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
+      }
+      .km-ncm-toggle-btn:hover {
+        background: #eef5ff;
+        border-color: #8fb0d6;
+      }
+      .km-ncm-toggle-btn:focus-visible {
+        outline: 2px solid #4d8ede;
+        outline-offset: 2px;
+      }
+      .km-ncm-body {
+        min-width: 0;
+        margin: 0;
+        padding: 11px 13px 13px;
+      }
+      .km-ncm-card.km-ncm-show-original .km-ncm-body {
+        display: none;
+      }
+      .km-ncm-tree,
+      .km-ncm-children {
+        list-style: none;
+        margin: 0;
+        padding: 0;
+        min-width: 0;
+      }
+      .km-ncm-children {
+        display: grid;
+        gap: 7px;
+        margin: 8px 0 0 7px;
+        padding-left: 17px;
+        border-left: 1px solid #cfdbeb;
+      }
+      .km-ncm-node {
+        min-width: 0;
+        margin: 0;
+        padding: 0;
+      }
+      .km-ncm-row {
+        display: flex;
+        align-items: flex-start;
+        gap: 7px;
+        min-width: 0;
+        margin: 0;
+        padding: 0;
+      }
+      .km-ncm-connector {
+        flex: 0 0 auto;
+        margin-top: 1px;
+        color: #7f9bc0;
+        font-family: ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", monospace;
+        font-size: 11px;
+        font-weight: 600;
+        line-height: 1.65;
+        letter-spacing: -.05em;
+        white-space: nowrap;
+      }
+      .km-ncm-badge {
+        flex: 0 0 auto;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        margin-top: 1px;
+        padding: 2px 7px;
+        border: 1px solid transparent;
+        border-radius: 999px;
+        font-size: 9.5px;
+        font-weight: 700;
+        line-height: 1.35;
+        letter-spacing: .04em;
+        text-transform: uppercase;
+        white-space: nowrap;
+      }
+      .km-ncm-badge-level-0 { background: #e6f0ff; color: #184a86; border-color: #c0d7f5; }
+      .km-ncm-badge-level-1 { background: #e7f6ef; color: #136149; border-color: #b5dfcf; }
+      .km-ncm-badge-level-2 { background: #fff3dd; color: #815000; border-color: #f0d29a; }
+      .km-ncm-badge-level-3 { background: #f1ecff; color: #543194; border-color: #d9c9f7; }
+      .km-ncm-text {
+        flex: 1 1 auto;
+        min-width: 0;
+        margin: 0;
+        color: #1b2537;
+        font-size: 12.5px;
+        font-weight: 400;
+        line-height: 1.55;
+        overflow-wrap: anywhere;
+        word-break: break-word;
+      }
+      .km-ncm-node[data-level="0"] > .km-ncm-row .km-ncm-text {
+        color: #122036;
+        font-size: 13px;
+        font-weight: 600;
+      }
+      .km-ncm-plain {
+        margin: 0;
+        padding: 0;
+        color: #1b2537;
+        font-size: 12.5px;
+        font-weight: 400;
+        line-height: 1.6;
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+        word-break: break-word;
+      }
+      @media (max-width: 520px) {
+        .km-ncm-children {
+          margin-left: 2px;
+          padding-left: 10px;
+        }
+        .km-ncm-row {
+          gap: 5px;
+        }
+      }
+    `);
+		}
+	};
+	var PENDING_KEY = "km_unspsc_pending_v1";
+	var PENDING_STAGE_VALIDITY_MS = 3e4;
+	var PENDING_TOTAL_VALIDITY_MS = 12e4;
+	var PENDING_STAGES = [
+		"opening",
+		"searching",
+		"selecting",
+		"closing"
+	];
+	function isPendingStage(value) {
+		return PENDING_STAGES.some((stage) => stage === value);
 	}
 	function readPendingUnspsc() {
 		try {
@@ -3853,11 +5031,18 @@
 			if (!raw) return null;
 			const parsed = JSON.parse(raw);
 			const stage = parsed.stage;
-			return typeof parsed.code === "string" && /^\d{8}$/.test(parsed.code) && (stage === "opening" || stage === "searching" || stage === "selecting" || stage === "closing") ? {
+			const now = Date.now();
+			if (typeof parsed.code === "string" && /^\d{8}$/.test(parsed.code) && isPendingStage(stage) && typeof parsed.itemScope === "string" && parsed.itemScope === getCurrentItemScope() && typeof parsed.createdAt === "number" && Number.isFinite(parsed.createdAt) && typeof parsed.updatedAt === "number" && Number.isFinite(parsed.updatedAt) && parsed.createdAt <= parsed.updatedAt && parsed.updatedAt <= now && now - parsed.createdAt <= PENDING_TOTAL_VALIDITY_MS && now - parsed.updatedAt <= PENDING_STAGE_VALIDITY_MS) return {
 				code: parsed.code,
-				stage
-			} : null;
+				stage,
+				itemScope: parsed.itemScope,
+				createdAt: parsed.createdAt,
+				updatedAt: parsed.updatedAt
+			};
+			clearPendingUnspsc();
+			return null;
 		} catch {
+			clearPendingUnspsc();
 			return null;
 		}
 	}
@@ -3871,31 +5056,33 @@
 			sessionStorage.removeItem(PENDING_KEY);
 		} catch {}
 	}
-	function findExactResult(code) {
-		const grid = findUnspscModal()?.querySelector(SELECTORS.modalGrid);
-		if (!grid) return null;
-		for (const row of grid.querySelectorAll("tr")) {
-			if (normalizeUnspscCode(Array.from(row.querySelectorAll("a, span, td")).find((element) => element.id === "lbCodigo" || /\$lbCodigo$/.test(element.getAttribute("name") || ""))?.textContent || "") !== code) continue;
-			const selector = row.querySelector("input[name$=\"$ckSelUNSPSC\"], input[id$=\"ckSelUNSPSC\"]");
-			if (selector) return selector;
+	var STYLE_ID = "km-unspsc-quick-style";
+	var UNSPSC_SYNC_DEBOUNCE_MS = 60;
+	var NATIVE_VALUE_POLL_MS = 100;
+	var DEFAULT_TIMEOUT_MS = 15e3;
+	var DEFAULT_AUTO_SUBMIT_DELAY_MS = 180;
+	var UnspscFlowError = class extends Error {
+		code;
+		constructor(code) {
+			super("UNSPSC_" + code);
+			this.code = code;
 		}
-		return null;
-	}
-	function normalizeUnspscCode(value) {
-		return String(value || "").replace(/\D/g, "");
-	}
+	};
 	var UnspscQuickFillApp = class {
 		hookAspNet;
 		timeoutMs;
 		autoSubmitDelayMs;
 		destroyDomObserver = null;
 		cancelWaits = new Set();
+		conditionChecks = new Set();
 		destroyAspNet = null;
 		syncTimer = 0;
 		autoSubmitTimer = 0;
 		serial = 0;
 		running = false;
 		activeCode = "";
+		operationScope = null;
+		operationCreatedAt = 0;
 		statusMessage = "Digite os 8 dígitos.";
 		statusTone = "idle";
 		host = null;
@@ -3941,7 +5128,7 @@
 				this.removeHost();
 				return;
 			}
-			const existingHost = native.value.parentElement?.querySelector(QUICK_SELECTOR) || null;
+			const existingHost = native.value.parentElement?.querySelector("[data-km-unspsc-quick=\"1\"]") || null;
 			if (!existingHost || !existingHost.isConnected || this.nativeValue !== native.value) {
 				if (this.host?.isConnected && this.host !== existingHost) this.host.remove();
 				this.createHost(native.value);
@@ -3988,6 +5175,7 @@
 		handleInput = (event) => {
 			const input = event.currentTarget;
 			const code = normalizeUnspscCode(input.value);
+			const scope = getCurrentItemScope();
 			if (input.value !== code) input.value = code;
 			if (this.autoSubmitTimer) window.clearTimeout(this.autoSubmitTimer);
 			if (code.length !== 8) {
@@ -3996,7 +5184,7 @@
 			}
 			this.autoSubmitTimer = window.setTimeout(() => {
 				this.autoSubmitTimer = 0;
-				this.startFill(code);
+				if (input.isConnected && scope === getCurrentItemScope()) this.startFill(code);
 			}, this.autoSubmitDelayMs);
 		};
 		handleKeyDown = (event) => {
@@ -4012,6 +5200,8 @@
 			this.startFill(code);
 		};
 		beginOperation(code, message) {
+			this.operationScope = getCurrentItemScope();
+			this.operationCreatedAt = Date.now();
 			this.running = true;
 			this.activeCode = code;
 			document.body.classList.add("km-unspsc-running");
@@ -4020,6 +5210,11 @@
 		}
 		async startFill(code) {
 			if (this.running || !/^\d{8}$/.test(code)) return;
+			if (!getCurrentItemScope()) {
+				clearPendingUnspsc();
+				this.setState("Item não identificado. Use a lupa.", "error");
+				return;
+			}
 			const native = findNativeUnspscElements();
 			if (!native) {
 				this.setState("Abra a aba Classificações e tente novamente.", "error");
@@ -4030,17 +5225,19 @@
 				return;
 			}
 			const serial = this.beginOperation(code, "Abrindo consulta UNSPSC...");
-			writePendingUnspsc({
-				code,
-				stage: "opening"
-			});
+			this.persistPending(code, "opening");
 			await this.executeFill(code, "opening", serial, native.lookup);
 		}
 		async resumePending() {
 			const pending = readPendingUnspsc();
+			if (hasNativeUnspscCodeInput()) {
+				clearPendingUnspsc();
+				return;
+			}
 			if (!pending || this.running || !findNativeUnspscElements()) return;
 			if (!findUnspscModal() && pending.stage !== "closing") return;
 			const serial = this.beginOperation(pending.code, "Retomando consulta UNSPSC...");
+			this.operationCreatedAt = pending.createdAt;
 			await this.executeFill(pending.code, pending.stage, serial);
 		}
 		async executeFill(code, stage, serial, lookup) {
@@ -4057,25 +5254,25 @@
 				}
 				this.assertActive(serial);
 				markUnspscModal(findUnspscModal());
-				if (stage === "opening" || stage === "searching") {
+				if (stage !== "closing") {
 					const modal = findUnspscModal();
-					if (!(stage === "searching" && modal?.querySelector(SELECTORS.modalCode)?.value === code && modal.querySelector(SELECTORS.modalGrid))) await this.searchCode(code, serial);
+					if (!(stage !== "opening" && modal?.querySelector(UNSPSC_SELECTORS.modalCode)?.value === code && modal.querySelector(UNSPSC_SELECTORS.modalGrid))) await this.searchCode(code, serial);
 					await this.selectCode(code, serial);
 				}
 				this.assertActive(serial);
-				if (findUnspscModal()) {
+				const modal = findUnspscModal();
+				if (modal) {
+					const selected = findExactResult(code);
+					if (modal.querySelector(UNSPSC_SELECTORS.modalCode)?.value !== code || !selected || ["checkbox", "radio"].includes(selected.type) && !selected.checked) throw new UnspscFlowError("CONTROL_UNAVAILABLE");
 					this.setState("Aplicando UNSPSC ao item...", "busy");
-					writePendingUnspsc({
-						code,
-						stage: "closing"
-					});
-					this.requireInput(SELECTORS.modalClose).click();
+					this.persistPending(code, "closing");
+					this.requireInput(UNSPSC_SELECTORS.modalClose).click();
 					await this.waitForCondition(() => !findUnspscModal(), serial);
 				}
 				await this.waitForCondition(() => {
 					const native = findNativeUnspscElements();
 					return Boolean(native && extractCurrentCode(native.value.value) === code);
-				}, serial, 100);
+				}, serial, NATIVE_VALUE_POLL_MS);
 			} catch (error) {
 				if (serial !== this.serial) return;
 				await this.cancelModal(serial);
@@ -4094,44 +5291,44 @@
 		}
 		async searchCode(code, serial) {
 			this.assertActive(serial);
-			const modalCode = this.requireInput(SELECTORS.modalCode);
-			const search = this.requireInput(SELECTORS.modalSearch);
+			const modalCode = this.requireInput(UNSPSC_SELECTORS.modalCode);
+			const search = this.requireInput(UNSPSC_SELECTORS.modalSearch);
 			setInputValue(modalCode, code);
 			this.setState("Pesquisando código UNSPSC...", "busy");
-			writePendingUnspsc({
-				code,
-				stage: "searching"
-			});
-			const previous = findUnspscModal()?.querySelector(SELECTORS.modalResults);
-			const child = previous?.firstElementChild;
-			const text = previous?.textContent;
+			this.persistPending(code, "searching");
+			const previous = snapshotElement(findUnspscModal()?.querySelector(UNSPSC_SELECTORS.modalResults));
 			search.click();
 			await this.waitForCondition(() => {
-				const results = findUnspscModal()?.querySelector(SELECTORS.modalResults);
-				return Boolean(results && (results !== previous || results.firstElementChild !== child || results.textContent !== text));
+				const results = findUnspscModal()?.querySelector(UNSPSC_SELECTORS.modalResults);
+				return Boolean(results && hasElementChanged(previous, results));
 			}, serial);
 		}
 		async selectCode(code, serial) {
 			this.assertActive(serial);
 			const selector = findExactResult(code);
 			if (!selector) throw new UnspscFlowError("NOT_FOUND");
+			if (selector.checked) return;
 			this.setState("Selecionando classificação...", "busy");
-			writePendingUnspsc({
-				code,
-				stage: "selecting"
-			});
-			const previous = findUnspscModal()?.querySelector(SELECTORS.modalGrid);
-			const child = previous?.firstElementChild;
-			const text = previous?.textContent;
+			this.persistPending(code, "selecting");
+			const previous = snapshotElement(findUnspscModal()?.querySelector(UNSPSC_SELECTORS.modalGrid));
 			const checked = selector.checked;
 			selector.click();
 			await this.waitForCondition(() => {
-				const grid = findUnspscModal()?.querySelector(SELECTORS.modalGrid);
-				return !selector.isConnected || grid !== previous || grid?.firstElementChild !== child || grid?.textContent !== text || selector.checked !== checked;
+				const grid = findUnspscModal()?.querySelector(UNSPSC_SELECTORS.modalGrid);
+				return !selector.isConnected || hasElementChanged(previous, grid) || selector.checked !== checked;
 			}, serial);
 		}
 		assertActive(serial) {
-			if (serial !== this.serial) throw new UnspscFlowError("CANCELLED");
+			if (serial !== this.serial || this.operationScope !== getCurrentItemScope()) throw new UnspscFlowError("CANCELLED");
+		}
+		persistPending(code, stage) {
+			if (this.operationScope) writePendingUnspsc({
+				code,
+				stage,
+				itemScope: this.operationScope,
+				createdAt: this.operationCreatedAt,
+				updatedAt: Date.now()
+			});
 		}
 		requireInput(selector) {
 			const input = findUnspscModal()?.querySelector(selector);
@@ -4143,13 +5340,12 @@
 			if (condition()) return Promise.resolve();
 			return new Promise((resolve, reject) => {
 				let settled = false;
-				let stopObserving = () => {};
 				let interval = 0;
 				let timeout = 0;
 				const finish = (error) => {
 					if (settled) return;
 					settled = true;
-					stopObserving();
+					this.conditionChecks.delete(check);
 					if (interval) window.clearInterval(interval);
 					window.clearTimeout(timeout);
 					this.cancelWaits.delete(cancel);
@@ -4158,19 +5354,19 @@
 				};
 				const cancel = () => finish(new UnspscFlowError("CANCELLED"));
 				const check = () => {
-					if (serial !== this.serial) cancel();
+					if (serial !== this.serial || this.operationScope !== getCurrentItemScope()) cancel();
 					else if (condition()) finish();
 				};
 				this.cancelWaits.add(cancel);
-				stopObserving = observeUnspscChanges(check);
+				this.conditionChecks.add(check);
 				if (pollMs) interval = window.setInterval(check, pollMs);
 				timeout = window.setTimeout(() => finish(new UnspscFlowError("TIMEOUT")), this.timeoutMs);
 				check();
 			});
 		}
 		async cancelModal(serial) {
-			const cancel = findUnspscModal()?.querySelector(SELECTORS.modalCancel);
-			if (!cancel || serial !== this.serial) return;
+			const cancel = findUnspscModal()?.querySelector(UNSPSC_SELECTORS.modalCancel);
+			if (!cancel || serial !== this.serial || this.operationScope !== getCurrentItemScope()) return;
 			try {
 				cancel.click();
 				await this.waitForCondition(() => !findUnspscModal(), serial);
@@ -4220,16 +5416,16 @@
 				this.syncTimer = 0;
 				this.sync();
 				this.resumePending();
-			}, 60);
+			}, UNSPSC_SYNC_DEBOUNCE_MS);
 		}
 		bindMutationObserver() {
-			this.destroyDomObserver = observeUnspscChanges(() => this.scheduleSync());
+			this.destroyDomObserver = observeUnspscChanges(() => {
+				for (const check of [...this.conditionChecks]) check();
+				this.scheduleSync();
+			});
 		}
 		injectStyles() {
-			if (document.getElementById(STYLE_ID)) return;
-			const style = document.createElement("style");
-			style.id = STYLE_ID;
-			style.textContent = `
+			injectStyleOnce(STYLE_ID, `
       .km-unspsc-quick{display:flex;align-items:center;gap:7px;width:fit-content;min-height:30px;margin:0 0 5px;padding:4px 7px;border:1px solid #b8c3d3;border-left:3px solid #3d557f;background:#f6f8fb;box-sizing:border-box;font-family:Verdana,Tahoma,sans-serif}
       .km-unspsc-quick-label{color:#3d557f;font-size:10px;font-weight:bold;white-space:nowrap;text-transform:uppercase;letter-spacing:.03em}
       .km-unspsc-quick-input{width:92px;height:23px;padding:2px 6px;border:1px solid #7e8da5;background:#fff;color:#1f2937;box-sizing:border-box;font:bold 12px Verdana,Tahoma,sans-serif;letter-spacing:.05em}
@@ -4242,16 +5438,16 @@
       body.km-unspsc-running [data-km-unspsc-modal="1"]{visibility:hidden!important;pointer-events:none!important}
       .km-unspsc-toast{position:fixed;z-index:2147483647;top:22px;left:50%;transform:translateX(-50%);padding:10px 16px;border:1px solid #223c66;border-radius:3px;background:#3d557f;color:#fff;box-shadow:0 8px 24px rgba(25,40,65,.25);font:bold 12px Verdana,Tahoma,sans-serif}
       .km-unspsc-toast[hidden]{display:none!important}
-    `;
-			document.head.appendChild(style);
+    `);
 		}
 	};
 	var app = null;
 	var unspscQuickFill = null;
+	var ncmAssist = null;
 	var alwaysOpenMenuId = null;
 	var bootstrapObserver = null;
-	var bootstrapCleanupTimer = 0;
-	var BOOTSTRAP_OBSERVER_TIMEOUT_MS = 15e3;
+	var bootstrapCheckTimer = 0;
+	var BOOTSTRAP_CHECK_DELAY_MS = 50;
 	function unregisterAlwaysOpenMenu() {
 		if (alwaysOpenMenuId === null || typeof GM_unregisterMenuCommand !== "function") return;
 		GM_unregisterMenuCommand(alwaysOpenMenuId);
@@ -4282,49 +5478,83 @@
 			bootstrapObserver.disconnect();
 			bootstrapObserver = null;
 		}
-		if (bootstrapCleanupTimer) {
-			window.clearTimeout(bootstrapCleanupTimer);
-			bootstrapCleanupTimer = 0;
+		if (bootstrapCheckTimer) {
+			window.clearTimeout(bootstrapCheckTimer);
+			bootstrapCheckTimer = 0;
 		}
+	}
+	function scheduleBootstrapCheck() {
+		if (bootstrapCheckTimer) return;
+		bootstrapCheckTimer = window.setTimeout(() => {
+			bootstrapCheckTimer = 0;
+			start();
+		}, BOOTSTRAP_CHECK_DELAY_MS);
 	}
 	function scheduleBootstrapObserver() {
 		if (app || bootstrapObserver) return;
 		const observeRoot = document.body ?? document.documentElement;
 		if (!observeRoot) return;
 		bootstrapObserver = new MutationObserver(() => {
-			start();
+			scheduleBootstrapCheck();
 		});
 		bootstrapObserver.observe(observeRoot, {
 			childList: true,
 			subtree: true
 		});
-		bootstrapCleanupTimer = window.setTimeout(() => {
-			cleanupBootstrapObserver();
-		}, BOOTSTRAP_OBSERVER_TIMEOUT_MS);
+	}
+	function initOrDestroy(instance) {
+		try {
+			instance.init();
+			return instance;
+		} catch (error) {
+			instance.destroy();
+			throw error;
+		}
 	}
 	function start() {
+		if (window.location.protocol === "https:" && isSupportedItemPath(window.location.pathname)) {
+			if (!unspscQuickFill) unspscQuickFill = initOrDestroy(new UnspscQuickFillApp());
+			if (!ncmAssist) ncmAssist = initOrDestroy(new NcmAssistApp());
+		}
 		if (app) return;
 		if (!shouldBootstrapSinSidebar()) {
 			scheduleBootstrapObserver();
 			return;
 		}
 		cleanupBootstrapObserver();
-		app = new SinSidebarApp();
-		app.init();
-		unspscQuickFill = new UnspscQuickFillApp();
-		unspscQuickFill.init();
+		app = initOrDestroy(new SinSidebarApp());
 	}
 	syncAlwaysOpenMenu();
 	if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", start, { once: true });
 	else start();
-	globalThis.addEventListener("storage", handleStorageEvent);
-	globalThis.addEventListener(SETTINGS_CHANGED_EVENT, handleSettingsChanged);
-	globalThis.addEventListener("beforeunload", () => {
+	function bindSettingsEvents() {
+		globalThis.addEventListener("storage", handleStorageEvent);
+		globalThis.addEventListener(SETTINGS_CHANGED_EVENT, handleSettingsChanged);
+	}
+	function handlePageHide(event) {
 		globalThis.removeEventListener("storage", handleStorageEvent);
 		globalThis.removeEventListener(SETTINGS_CHANGED_EVENT, handleSettingsChanged);
+		document.removeEventListener("DOMContentLoaded", start);
 		cleanupBootstrapObserver();
 		unregisterAlwaysOpenMenu();
 		unspscQuickFill?.destroy();
+		ncmAssist?.destroy();
 		app?.destroy();
-	}, { once: true });
+		unspscQuickFill = null;
+		ncmAssist = null;
+		app = null;
+		if (!event.persisted) {
+			globalThis.removeEventListener("pagehide", handlePageHide);
+			globalThis.removeEventListener("pageshow", handlePageShow);
+		}
+	}
+	function handlePageShow(event) {
+		if (!event.persisted) return;
+		bindSettingsEvents();
+		syncAlwaysOpenMenu();
+		start();
+	}
+	bindSettingsEvents();
+	globalThis.addEventListener("pagehide", handlePageHide);
+	globalThis.addEventListener("pageshow", handlePageShow);
 })();

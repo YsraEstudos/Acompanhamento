@@ -1,0 +1,9 @@
+* text=auto eol=lf
+*.bat text eol=crlf
+
+# Published artifacts are byte-sensitive: do not normalize them.
+/sin-inline.user.js -text
+/sin-inline.meta.js -text
+/latest.json -text
+/releases/** -text
+/dist/** -text

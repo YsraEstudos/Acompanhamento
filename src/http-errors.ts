@@ -35,8 +35,6 @@ export class HttpRequestError extends Error {
   }
 }
 
-export { HttpRequestError as HttpError };
-
 function hasProperty(value: unknown, property: string): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && property in value;
 }
@@ -59,10 +57,14 @@ export function getHttpErrorName(error: unknown): string | undefined {
   return typeof error.name === 'string' ? error.name : undefined;
 }
 
+export function isAbortError(error: unknown): boolean {
+  return getHttpErrorName(error) === 'AbortError';
+}
+
 export function createUnknownHttpError(cause?: unknown): HttpRequestError {
   return new HttpRequestError(
     HTTP_ERROR_CODES.UNKNOWN,
-    'Falha ao buscar ou interpretar o historico.',
+    'Falha ao buscar ou interpretar o histórico.',
     { cause }
   );
 }

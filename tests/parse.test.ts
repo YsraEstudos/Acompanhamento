@@ -1,16 +1,48 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { parseHistory, resolveNearestItemIds, scopeTimelineToItem } from '../src/parse';
+import { parseHistoryStrict, resolveNearestItemIds, scopeTimelineToItem } from '../src/parse';
 
 const fixturesDir = path.resolve(process.cwd(), 'tests', 'fixtures');
 
 function parseFixture(name: string) {
   const html = fs.readFileSync(path.join(fixturesDir, name), 'utf8');
   const doc = new DOMParser().parseFromString(html, 'text/html');
-  return parseHistory(doc);
+  return parseHistoryStrict(doc);
 }
 
 describe('history parser', () => {
+  it.each(['Retorno em 05/10/2026', 'Pedido 840820901234', 'NCM 05/10/2026'])(
+    'does not highlight dates or long identifiers: %s', (description) => {
+      const doc = new DOMParser().parseFromString(`<form action="/Historico.aspx?Id=1"><fieldset class="hist-fieldset"><legend class="hist-legend">Dia</legend><div class="row result"><span id="lblHora">12:00</span><span id="lblDescricao">${description}</span></div></fieldset></form>`, 'text/html');
+      expect(parseHistoryStrict(doc).timeline[0].attentionMatches).toEqual([]);
+    }
+  );
+
+  it('does not report an unrecognized layout as a confident empty history', () => {
+    const doc = new DOMParser().parseFromString('<form action="/Historico.aspx?Id=1"><section>Layout novo</section></form>', 'text/html');
+    const result = parseHistoryStrict(doc);
+    expect(result.confidence).toBe('low');
+    expect(result.warnings.join(' ')).toContain('fieldset.hist-fieldset');
+  });
+  it.each([['1', true], ['1.00', true], ['0.5', false], ['1.1', false]])('preserves the alpha boundary for RGBA %s', (alpha, accepted) => {
+    const doc = new DOMParser().parseFromString(`<form action="/Historico.aspx?Id=1"><fieldset class="hist-fieldset"><legend class="hist-legend">Dia</legend><div class="row result"><span id="lblHora">12:00</span><span id="lblDescricao">Texto<br><span style="background:rgba(255,255,0,${alpha})">Nota</span></span></div></fieldset></form>`, 'text/html');
+    expect(parseHistoryStrict(doc).timeline[0].yellowComments).toEqual(accepted ? ['Nota'] : []);
+  });
+  it('does not treat a yellow text color as a yellow comment', () => {
+    const doc = new DOMParser().parseFromString(`<form action="/Historico.aspx?Id=1"><fieldset class="hist-fieldset"><legend class="hist-legend">Dia</legend><div class="row result"><span id="lblHora">12:00</span><span id="lblDescricao">Texto<br><span style="color:#ffff00">Nao e nota</span></span></div></fieldset></form>`, 'text/html');
+    const [event] = parseHistoryStrict(doc).timeline;
+    expect(event.yellowComments).toEqual([]);
+    expect(event.descricao).toContain('Nao e nota');
+  });
+  it.each([
+    ['Solicitação enviada para CATALOGAÇÃO', 'CATALOGAÇÃO'],
+    ['Solicitacao enviada para REVISAO', 'REVISAO'],
+    ['Solicitar outro evento enviado para INVALIDA', null],
+    ['Solicitacao de outro assunto enviada para INVALIDA', null]
+  ])('recognizes only the specific stage transition: %s', (description, expected) => {
+    const doc = new DOMParser().parseFromString(`<form action="/Historico.aspx?Id=1"><fieldset class="hist-fieldset"><legend class="hist-legend">Dia</legend><div class="row result"><span id="lblHora">12:00</span><span id="lblDescricao">${description}</span></div></fieldset></form>`, 'text/html');
+    expect(parseHistoryStrict(doc).timeline[0].stage).toBe(expected);
+  });
   it('resolves nearest item markers in one linear pass, preserving ties', () => {
     expect(resolveNearestItemIds([
       { index: 1, itemId: 'A' },
@@ -41,13 +73,10 @@ describe('history parser', () => {
     expect(result.warnings).toEqual([]);
   });
 
-  it('falls back to the loose parser without splitting multiline changes into fake events', () => {
+  it('does not trust markup outside the strict history structure', () => {
     const result = parseFixture('hist-loose.html');
-
-    expect(result.timeline).toHaveLength(4);
-    expect(result.timeline[0].descricao).toContain('MATERIAL CORPO de [] para [ACO]');
-    expect(result.timeline[1].stage).toBe('FINALIZAÇÃO');
-    expect(result.timeline[2].stage).toBe('APROVACAO-KLASSMATT');
+    expect(result.timeline).toEqual([]);
+    expect(result.confidence).toBe('low');
   });
 
   it('marks attention highlights only for lei and NCM/NBS candidates with official prefixes', () => {
@@ -74,7 +103,7 @@ describe('history parser', () => {
       </fieldset>
     `, 'text/html');
 
-    const result = parseHistory(doc);
+    const result = parseHistoryStrict(doc);
 
     expect(result.timeline[0].hasAttentionHighlight).toBe(true);
     expect(result.timeline[0].attentionMatches).toEqual(['LEI', 'NCM', '8408.20.90']);
@@ -98,7 +127,7 @@ describe('history parser', () => {
       </fieldset>
     `, 'text/html');
 
-    const result = parseHistory(doc);
+    const result = parseHistoryStrict(doc);
 
     expect(result.timeline[0].hasAttentionHighlight).toBe(false);
     expect(result.timeline[0].attentionMatches).toEqual([]);
@@ -145,7 +174,7 @@ describe('history parser', () => {
       </form>
     `, 'text/html');
 
-    const result = parseHistory(doc);
+    const result = parseHistoryStrict(doc);
 
     expect(result.confidence).toBe('high');
     expect(result.timeline[0].yellowComments).toEqual([]);
@@ -168,7 +197,7 @@ describe('history parser', () => {
       </form>
     `, 'text/html');
 
-    const result = parseHistory(doc);
+    const result = parseHistoryStrict(doc);
 
     expect(result.confidence).toBe('high');
     expect(result.warnings).toEqual([]);
@@ -211,7 +240,7 @@ describe('history parser', () => {
       </form>
     `, 'text/html');
 
-    const result = parseHistory(doc);
+    const result = parseHistoryStrict(doc);
     const scoped = scopeTimelineToItem(result.timeline, '300892');
 
     expect(scoped.status).toBe('filtered');
@@ -230,5 +259,50 @@ describe('history parser', () => {
     expect(scoped.status).toBe('unscoped');
     expect(scoped.timeline).toHaveLength(result.timeline.length);
     expect(scoped.summary).toEqual(result.summary);
+  });
+});
+
+describe('history parser regex hardening', () => {
+  function parseSingle(descriptionHtml: string, user = 'ANA.TESTE') {
+    const doc = new DOMParser().parseFromString(`<form action="/Historico.aspx?Id=1"><fieldset class="hist-fieldset"><legend class="hist-legend">Dia</legend><div class="row"><a id="hlinkUsuario">${user}</a></div><div class="row result"><span id="lblHora">12:00</span><span id="lblDescricao">${descriptionHtml}</span></div></fieldset></form>`, 'text/html');
+    return parseHistoryStrict(doc).timeline[0];
+  }
+
+  it.each([
+    'rgb(255,255,0)',
+    'rgb( 255 , 255 , 0 )',
+    'rgb(255 255 0)',
+    'rgba(255, 255, 0, 1)',
+    'rgba(255 255 0 / 1.0)'
+  ])('accepts yellow written as %s', (color) => {
+    expect(parseSingle(`Texto<br><span style="background:${color}">Nota</span>`).yellowComments).toEqual(['Nota']);
+  });
+
+  it.each(['rgb(255255 0)', 'rgb(255,255,1)', 'rgba(255,255,0,0.5)'])('rejects non-yellow color %s', (color) => {
+    expect(parseSingle(`Texto<br><span style="background:${color}">Nota</span>`).yellowComments).toEqual([]);
+  });
+
+  it('extracts the stage after extra whitespace', () => {
+    expect(parseSingle('Solicitação enviada para    CATALOGAÇÃO  ').stage).toBe('CATALOGAÇÃO');
+  });
+
+  it.each([
+    ['NCM 8408.20.90.', ['NCM', '8408.20.90']],
+    ['NCM: 8408.20.90 - verificar', ['NCM', '8408.20.90']],
+    ['codigo 84082090/', ['NCM', '84082090']],
+    ['NCM 8408.2. -', []]
+  ])('trims trailing separators from NCM candidate %s', (description, expected) => {
+    expect(parseSingle(description as string).attentionMatches).toEqual(expected);
+  });
+
+  it('strips every trailing asterisk from the user name', () => {
+    expect(parseSingle('Texto', 'ANA.TESTE***').usuario).toBe('ANA.TESTE');
+  });
+
+  it('scans adversarial separator runs in linear time', () => {
+    const description = `NCM 1${' .'.repeat(20_000)} x ${'1-'.repeat(20_000)}`;
+    const start = performance.now();
+    parseSingle(description);
+    expect(performance.now() - start).toBeLessThan(1_000);
   });
 });

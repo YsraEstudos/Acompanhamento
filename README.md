@@ -4,7 +4,7 @@ Userscript para Klassmatt que mostra o KM Acompanhamento inline na pagina do ite
 
 ## Instalar e testar
 
-Versao atual: `1.0.24`.
+Versao atual: `1.0.25`.
 
 Use este link para instalar ou atualizar o script no Tampermonkey:
 
@@ -21,7 +21,7 @@ Se voce estiver no Chrome e o script nao aparecer na pagina, faca este ajuste no
 4. Feche o Chrome completamente e abra de novo
 5. Volte ao item do Klassmatt e recarregue a pagina
 
-Se a versao instalada no Tampermonkey nao for `1.0.24`, atualize o userscript pelo link acima.
+Se a versao instalada no Tampermonkey nao for `1.0.25`, atualize o userscript pelo link acima.
 
 ## UNSPSC rapido
 
@@ -33,6 +33,18 @@ Na aba `Classificacoes`, o script adiciona um campo `Codigo rapido` acima do cam
 - A lupa original continua disponivel caso a pesquisa automatica falhe.
 - Se a tela ja possuir o campo nativo `Codigo UNSPSC`, o campo rapido nao e exibido.
 - O recurso nao clica em `Salvar`, `Prosseguir` ou `Reavaliar`.
+- Uma consulta interrompida só pode ser retomada no mesmo item e por um prazo curto; registros sem identificação ou expirados são descartados. Quando o item não pode ser identificado, use a lupa nativa.
+
+## Fiscal / NCM
+
+Na aba `Fiscal`, o script adiciona duas automacoes:
+
+- Ao terminar de digitar um NCM valido de 8 digitos (ou ao confirmar/alterar o campo e sair dele), o script clica uma unica vez na aba nativa `Fiscal` (`#lbutSelMenu`). O ultimo NCM processado fica guardado em `sessionStorage` por item, evitando loop em postbacks e recarregamentos. Se o NCM mudar, o clique acontece de novo para o novo codigo.
+- Quando o campo nativo `Classificacao` (`#txtDescricaNCM`) esta visivel com texto, o script exibe um cartao com a descricao em arvore hierarquica TIPI/SH: Posicao como nivel base, subniveis com recuo progressivo pelos marcadores `-`, `--`, `---`, conectores visuais e badges por nivel. Os dois-pontos que abrem subniveis tambem sao considerados.
+- O textarea original permanece no DOM, dentro do formulario, com o mesmo `name` e o mesmo valor; ele apenas fica oculto visualmente enquanto a arvore esta ativa. O botao `Ver texto original` alterna entre as duas visoes sem alterar o valor.
+- Se o texto vier sem marcadores ou fora do padrao esperado, o card mostra o texto completo normalmente, sem truncar palavras.
+- A arvore e atualizada automaticamente via `MutationObserver` e apos postbacks parciais do ASP.NET (`UpdatePanel`/`PageRequestManager`).
+- NCMs cujas descricoes oficiais contem hifens no meio do texto (por exemplo, `SSD - Solid-State Drive` ou `Copolimeros de etileno - acido metacrilico`) nao sao quebrados nesses hifens.
 
 Na primeira instalacao, o script ja entra com:
 
@@ -56,9 +68,14 @@ Se o usuario ja tinha configurado o script antes, o modo `Tudo` / `Amarelos` con
 - O fetch do historico bloqueia respostas que tentem mudar de origem durante redirect.
 - O botao `Ver inline` nao injeta mais o HTML remoto bruto; ele abre uma visualizacao segura e somente leitura.
 - Scripts, formularios, imagens e outros recursos externos do HTML original sao removidos dessa visualizacao.
-- Links externos vindos do historico deixam de ser clicaveis no painel; apenas links `https` do mesmo host do Klassmatt continuam como ancora.
+- Links `http` e `https` do histórico continuam clicáveis, inclusive externos, com proteção de abertura em nova aba. Links `javascript` e outros protocolos não viram âncoras executáveis.
+- Na visualização segura, os links ficam acima do iframe; dentro dele aparecem como texto. O botão do cabeçalho fica indisponível durante a busca para evitar mostrar um snapshot de outro item.
+- Postbacks próximos reutilizam o histórico por até cinco segundos. Fechar e abrir o painel pelo botão manual força uma nova busca; postbacks posteriores à validade também buscam novamente.
 
 ## Desenvolvimento local
+
+Fontes e configurações usam UTF-8/LF; scripts batch usam CRLF. Arquivos publicados na raiz e em releases são preservados byte a byte. Dist é saída local ignorada pelo Git. Para revisão/busca, use src, tests e scripts; exclua tmp, node_modules, dist e releases. A baseline em tmp é preservada.
+
 
 - `npm ci`
 - `npm test`
@@ -75,13 +92,15 @@ O build gera:
 - `dist/releases/<versao>/sin-inline.user.js`
 - `dist/releases/<versao>/SHA256SUMS.txt`
 
-## Organizacao do codigo
+## Organização do código
 
 - `src/app.ts`: coordena o painel, preferencias, contexto atual e renderizacao.
 - `src/history-repository.ts`: carrega e valida o historico, filtra por item e controla cache, requisicoes em andamento e cancelamento. Recebe apenas URL, identidade e item, sem referencias a elementos da tela.
 - `src/aspnet.ts`: compartilha uma assinatura tipada do `PageRequestManager` entre painel e UNSPSC, com descoberta limitada e descarte independente dos consumidores.
 - `src/http-errors.ts`: separa codigos e dados de erro das mensagens exibidas.
 - `src/unspsc-quick-fill.ts`: compartilha pesquisa, selecao, fechamento, confirmacao do valor nativo e limpeza entre inicio e retomada; observa os containers relevantes e usa polling apenas na confirmacao do valor.
+- `src/ncm-assist.ts`: coordena o clique automatico na aba `Fiscal` e a renderizacao do cartao hierarquico da classificacao NCM.
+- `src/ncm-description.ts`: parser puro da descricao concatenada TIPI/SH, com deteccao de marcadores, parenteses e fallback seguro para texto simples.
 - `src/page-lifecycle.ts`: observa mudancas de contexto, storage, navegacao e eventos ASP.NET. Notifica o app por callbacks e remove observers, listeners e timers no encerramento.
 
 ## Publicacao
@@ -89,7 +108,7 @@ O build gera:
 Fluxo seguro para nova versao:
 
 1. Alterar o codigo e testar localmente.
-2. Atualizar a versao em `vite.config.ts`.
+2. Atualizar a versão em `package.json` e o lockfile; o Vite lê essa versão como fonte única.
 3. Rodar `npm run build`.
 4. Rodar `npm run prepare:release` para preparar explicitamente os arquivos na raiz e o release versionado. Isso nao publica no GitHub Pages.
 5. Publicar no GitHub Pages:

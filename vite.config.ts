@@ -1,10 +1,11 @@
+import { readFileSync } from 'node:fs';
+import { getReleaseUrls, USERSCRIPT_CONNECTS, USERSCRIPT_GRANTS, USERSCRIPT_MATCHES } from './scripts/release-config.mjs';
 import { defineConfig } from 'vite';
 import monkey from 'vite-plugin-monkey';
 
-const version = '1.0.24';
-const installUrl = 'https://ysraestudos.github.io/Acompanhamento/sin-inline.user.js';
-const metaUrl = 'https://ysraestudos.github.io/Acompanhamento/sin-inline.meta.js';
-const downloadUrl = `https://ysraestudos.github.io/Acompanhamento/releases/${version}/sin-inline.user.js`;
+const packageInfo = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')) as { version: string };
+const version = packageInfo.version;
+const { updateUrl, downloadUrl } = getReleaseUrls(version);
 
 export default defineConfig({
   plugins: [
@@ -14,19 +15,14 @@ export default defineConfig({
         name: 'KM Acompanhamento',
         namespace: 'http://tampermonkey.net/',
         version,
-        updateURL: metaUrl,
+        updateURL: updateUrl,
         downloadURL: downloadUrl,
-        description: 'Exibe o KM Acompanhamento inline e agiliza o preenchimento UNSPSC no Klassmatt.',
+        description: 'Exibe o KM Acompanhamento inline, agiliza o preenchimento UNSPSC e organiza a classificação NCM no Klassmatt.',
         author: 'Ysrael Xavier',
-        match: [
-          'https://*.klassmatt.com.br/*SIN_Item_Edita.aspx*',
-          'https://*.klassmatt.com.br/*ITEM_Edita.aspx*',
-          'https://klassmatt.com.br/*SIN_Item_Edita.aspx*',
-          'https://klassmatt.com.br/*ITEM_Edita.aspx*'
-        ],
+        match: [...USERSCRIPT_MATCHES],
         'run-at': 'document-end',
-        grant: ['GM_registerMenuCommand', 'GM_unregisterMenuCommand', 'GM_xmlhttpRequest', 'unsafeWindow'],
-        connect: ['*.klassmatt.com.br', 'klassmatt.com.br']
+        grant: [...USERSCRIPT_GRANTS],
+        connect: [...USERSCRIPT_CONNECTS]
       },
       build: {
         fileName: 'sin-inline.user.js'

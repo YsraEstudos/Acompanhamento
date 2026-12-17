@@ -2,7 +2,7 @@ import {
   extractHistoryIdentityFromDocument,
   type HistoryIdentity
 } from './history-identity';
-import { normalizeSpaces, normalizeTextNoAccent } from './text';
+import { normalizeSpaces, normalizeTextNoAccent, splitTrailingChars } from './text';
 import { VALID_NCM_PREFIXES, VALID_NBS_PREFIXES } from './code-prefixes';
 
 export type ParseConfidence = 'high' | 'low';
@@ -30,7 +30,6 @@ export interface ParseHistoryResult {
   confidence: ParseConfidence;
   documentIdentity: HistoryIdentity | null;
   anomalyCount: number;
-  parserKind: 'strict' | 'loose';
 }
 
 export interface ItemScopedTimelineResult {
@@ -59,7 +58,6 @@ interface ParserBuild {
   events: RawEvent[];
   warnings: string[];
   anomalyCount: number;
-  parserKind: 'strict' | 'loose';
 }
 
 interface YellowNoteExtraction {
@@ -73,8 +71,8 @@ interface YellowNoteExtraction {
 const YELLOW_STYLE_PATTERNS = [
   /\byellow\b/i,
   /#(?:ffff00|ff0)\b/i,
-  /rgb\s*\(\s*255\s*[, ]\s*255\s*[, ]\s*0\s*\)/i,
-  /rgba\s*\(\s*255\s*[, ]\s*255\s*[, ]\s*0\s*[,/]\s*(?:1|1(?:\.0+)?)\s*\)/i,
+  /rgb\s*\(\s*255(?:\s*,\s*|\s+)255(?:\s*,\s*|\s+)0\s*\)/i,
+  /rgba\s*\(\s*255(?:\s*,\s*|\s+)255(?:\s*,\s*|\s+)0\s*[,/]\s*1(?:\.0+)?\s*\)/i,
   /darkreader-[^"' ;]*ffff00/i,
   /#fff7bf\b/i,
   /#e6d665\b/i,
@@ -90,13 +88,13 @@ function normalizeCodeDigits(value: string): string {
 
 function isValidNcmCandidate(value: string): boolean {
   const digits = normalizeCodeDigits(value);
-  if (digits.length < 8) return false;
+  if (digits.length !== 8) return false;
   return VALID_NCM_PREFIX_SET.has(digits.slice(0, 4));
 }
 
 function isValidNbsCandidate(value: string): boolean {
   const digits = normalizeCodeDigits(value);
-  if (digits.length < 9) return false;
+  if (digits.length !== 9) return false;
   if (digits[0] !== '1') return false;
   return VALID_NBS_PREFIX_SET.has(digits.slice(0, 5));
 }
@@ -107,8 +105,7 @@ function hasCaseReferencePrefix(value: string, index: number): boolean {
 }
 
 function detectStage(description: string): string | null {
-  const match = description.match(/Solicita[cç][aã]o enviada para\s+(.+)$/i)
-    || description.match(/Solicita.*o enviada para\s+(.+)$/i);
+  const match = description.match(/Solicita[cç][aã]o enviada para\s(.+)$/i);
   return match?.[1] ? normalizeSpaces(match[1]).toUpperCase() : null;
 }
 
@@ -122,9 +119,14 @@ function detectAttentionMatches(description: string, yellowComments: string[]): 
     matches.add(match[0].toUpperCase());
   }
 
-  for (const match of rawCombined.matchAll(/(ncm|nbs)?\s*[:=.-]?\s*(\d[\d.\s/-]{6,}\d)/gi)) {
-    const rawCode = normalizeSpaces(match[2]);
+  // The candidate run is trimmed in code instead of ending the regex with `\d`, which backtracks quadratically.
+  for (const match of rawCombined.matchAll(/(ncm|nbs)?\s*(?:[:=.-]\s*)?(\d[\d.\s/-]{6,})/gi)) {
+    const [candidate] = splitTrailingChars(match[2], '. /-');
+    if (candidate.length < 8) continue;
+    const rawCode = normalizeSpaces(candidate);
     const label = normalizeSpaces(match[1] || '').toUpperCase();
+    if (/^\d{2}\/\d{2}\/\d{4}$/.test(rawCode)) continue;
+    if (!label && !/^(?:\d{8}|\d{4}\.\d{2}\.\d{2})$/.test(rawCode)) continue;
     const codeIndex = match.index === undefined ? -1 : match.index + match[0].indexOf(match[2]);
 
     if (!label && codeIndex >= 0 && hasCaseReferencePrefix(rawCombined, codeIndex)) {
@@ -254,7 +256,7 @@ export function scopeTimelineToItem(
       const itemId = extractCreatedItemId(event);
       return itemId ? { index, itemId } : null;
     })
-    .filter((value): value is { index: number; itemId: string } => Boolean(value));
+    .filter((value): value is ItemMarker => Boolean(value));
 
   const detectedItemIds = dedupeStrings(markers.map((marker) => marker.itemId));
   if (markers.length === 0) {
@@ -273,12 +275,12 @@ export function scopeTimelineToItem(
       timeline,
       summary: baseSummary,
       detectedItemIds,
-      diagnostic: `O historico da SIN menciona outros itens, mas nao confirmou o item ${normalizedItemId} com seguranca.`
+      diagnostic: `O histórico da SIN menciona outros itens, mas não confirmou o item ${normalizedItemId} com segurança.`
     };
   }
 
   const nearestItemIdsByIndex = resolveNearestItemIds(markers, timeline.length);
-  const bestSegment = timeline.filter((event, index) => {
+  const bestSegment = timeline.filter((_, index) => {
     const resolvedNearestItemIds = nearestItemIdsByIndex[index] || [];
     if (resolvedNearestItemIds.length !== 1) return false;
     return resolvedNearestItemIds[0] === normalizedItemId;
@@ -298,13 +300,28 @@ export function scopeTimelineToItem(
     timeline: bestSegment,
     summary: buildTimelineSummary(bestSegment),
     detectedItemIds,
-    diagnostic: `Historico da SIN filtrado para ${describeDetectedItemIds(detectedItemIds, normalizedItemId)}.`
+    diagnostic: `Histórico da SIN filtrado para ${describeDetectedItemIds(detectedItemIds, normalizedItemId)}.`
   };
+}
+
+// Only background declarations can mark a highlight; text colors such as `color: yellow` must not.
+const BACKGROUND_STYLE_PROPERTY = /^(?:background(?:-color|-image)?|--darkreader-inline-bg[\w-]*)$/i;
+
+function getBackgroundStyleValues(style: string): string[] {
+  const values: string[] = [];
+  for (const declaration of style.split(';')) {
+    const separator = declaration.indexOf(':');
+    if (separator <= 0) continue;
+    if (BACKGROUND_STYLE_PROPERTY.test(declaration.slice(0, separator).trim())) {
+      values.push(declaration.slice(separator + 1));
+    }
+  }
+  return values;
 }
 
 function getStyleSources(element: Element): string[] {
   return [
-    element.getAttribute('style') || '',
+    ...getBackgroundStyleValues(element.getAttribute('style') || ''),
     element.getAttribute('data-darkreader-inline-bgcolor') || '',
     element.getAttribute('data-darkreader-inline-bg') || '',
     element.getAttribute('data-darkreader-inline-bgimage') || ''
@@ -327,28 +344,36 @@ function isSignificantNode(node: Node | null): boolean {
   return false;
 }
 
-function getPreviousSignificantNode(nodes: Node[], index: number): Node | null {
-  for (let cursor = index - 1; cursor >= 0; cursor--) {
-    if (isSignificantNode(nodes[cursor])) return nodes[cursor];
-  }
-  return null;
+interface NodeNeighbours {
+  previous: Array<Node | null>;
+  next: Array<Node | null>;
+  // Index of the first node that carries text other than a line break, or -1 when there is none.
+  firstContentIndex: number;
 }
 
-function getNextSignificantNode(nodes: Node[], index: number): Node | null {
-  for (let cursor = index + 1; cursor < nodes.length; cursor++) {
-    if (isSignificantNode(nodes[cursor])) return nodes[cursor];
-  }
-  return null;
+function hasContentText(node: Node): boolean {
+  if (node instanceof HTMLBRElement) return false;
+  if (node.nodeType === Node.TEXT_NODE) return Boolean(normalizeSpaces(node.textContent || ''));
+  return node instanceof Element && Boolean(normalizeSpaces(node.textContent || ''));
 }
 
-function hasLeadContent(nodes: Node[], index: number): boolean {
-  for (let cursor = 0; cursor < index; cursor++) {
-    const node = nodes[cursor];
-    if (node instanceof HTMLBRElement) continue;
-    if (node.nodeType === Node.TEXT_NODE && normalizeSpaces(node.textContent || '')) return true;
-    if (node instanceof Element && normalizeSpaces(node.textContent || '')) return true;
+// Computes the surrounding significant nodes of every child in linear time.
+function indexNeighbours(nodes: Node[]): NodeNeighbours {
+  const previous: Array<Node | null> = [];
+  let lastSignificant: Node | null = null;
+  for (const node of nodes) {
+    previous.push(lastSignificant);
+    if (isSignificantNode(node)) lastSignificant = node;
   }
-  return false;
+
+  const next: Array<Node | null> = nodes.map(() => null);
+  let upcomingSignificant: Node | null = null;
+  for (let index = nodes.length - 1; index >= 0; index--) {
+    next[index] = upcomingSignificant;
+    if (isSignificantNode(nodes[index])) upcomingSignificant = nodes[index];
+  }
+
+  return { previous, next, firstContentIndex: nodes.findIndex((node) => hasContentText(node)) };
 }
 
 function getTopLevelYellowHighlights(root: Element): Element[] {
@@ -399,7 +424,7 @@ function extractYellowNotes(descriptionEl: HTMLElement | null): YellowNoteExtrac
       descricao: '',
       descricaoHtml: '',
       yellowComments: [],
-      warnings: ['Evento sem span#lblDescricao; nenhuma descricao foi extraida.'],
+      warnings: ['Evento sem span#lblDescricao; nenhuma descricao foi extraída.'],
       anomalyCount: 1
     };
   }
@@ -411,6 +436,7 @@ function extractYellowNotes(descriptionEl: HTMLElement | null): YellowNoteExtrac
   const warnings: string[] = [];
   let anomalyCount = 0;
 
+  const neighbours = indexNeighbours(nodes);
   for (let index = 0; index < nodes.length; index++) {
     const node = nodes[index];
     if (!(node instanceof Element) || node instanceof HTMLBRElement) continue;
@@ -421,13 +447,14 @@ function extractYellowNotes(descriptionEl: HTMLElement | null): YellowNoteExtrac
     const noteText = normalizeSpaces(container.textContent || '');
     if (!noteText) continue;
 
-    const previous = getPreviousSignificantNode(nodes, index);
-    const next = getNextSignificantNode(nodes, index);
+    const previous = neighbours.previous[index];
+    const next = neighbours.next[index];
     const hasBreakBefore = previous instanceof HTMLBRElement;
     const isTail = next === null;
-    const isOnlyContent = previous === null && next === null && !hasLeadContent(nodes, index);
+    const hasLead = neighbours.firstContentIndex !== -1 && neighbours.firstContentIndex < index;
+    const isOnlyContent = previous === null && next === null && !hasLead;
 
-    if (hasBreakBefore || (isTail && hasLeadContent(nodes, index)) || isOnlyContent) {
+    if (hasBreakBefore || (isTail && hasLead) || isOnlyContent) {
       acceptedNotes.push(container);
       yellowComments.push(noteText);
       continue;
@@ -442,7 +469,7 @@ function extractYellowNotes(descriptionEl: HTMLElement | null): YellowNoteExtrac
   });
 
   if (unmatchedHighlights.length > 0) {
-    warnings.push('Foram encontrados destaques com fundo colorido fora do padrao seguro de comentario amarelo.');
+    warnings.push('Foram encontrados destaques com fundo colorido fora do padrão seguro de comentário amarelo.');
     anomalyCount += unmatchedHighlights.length;
   }
 
@@ -457,7 +484,7 @@ function extractYellowNotes(descriptionEl: HTMLElement | null): YellowNoteExtrac
   };
 }
 
-function consolidate(events: RawEvent[]): ParseHistoryResult {
+function consolidate(events: RawEvent[]): Pick<ParseHistoryResult, 'timeline' | 'summary'> {
   const timeline: TimelineEvent[] = [];
 
   for (const event of events) {
@@ -486,12 +513,7 @@ function consolidate(events: RawEvent[]): ParseHistoryResult {
 
   return {
     timeline,
-    summary: buildTimelineSummary(timeline),
-    warnings: [],
-    confidence: 'low',
-    documentIdentity: null,
-    anomalyCount: 0,
-    parserKind: 'strict'
+    summary: buildTimelineSummary(timeline)
   };
 }
 
@@ -502,17 +524,16 @@ function finalizeParse(doc: Document, build: ParserBuild, baseUrl: string = wind
   let anomalyCount = build.anomalyCount;
 
   if (!documentIdentity?.id) {
-    warnings.push('O historico retornado nao expôs um form[action] confiavel com Id da SIN.');
+    warnings.push('O histórico retornado não expôs um form[action] confiável com Id da SIN.');
     anomalyCount++;
   }
 
   return {
     ...base,
     warnings: dedupeStrings(warnings),
-    confidence: build.parserKind === 'strict' && anomalyCount === 0 ? 'high' : 'low',
+    confidence: anomalyCount === 0 ? 'high' : 'low',
     documentIdentity,
-    anomalyCount,
-    parserKind: build.parserKind
+    anomalyCount
   };
 }
 
@@ -521,10 +542,15 @@ function parseHistoryStrictBuild(doc: Document): ParserBuild {
   const warnings: string[] = [];
   let anomalyCount = 0;
 
-  for (const fieldset of doc.querySelectorAll('fieldset.hist-fieldset')) {
+  const fieldsets = doc.querySelectorAll('fieldset.hist-fieldset');
+  if (fieldsets.length === 0) {
+    warnings.push('O documento não contém a estrutura reconhecida fieldset.hist-fieldset.');
+    anomalyCount++;
+  }
+  for (const fieldset of fieldsets) {
     const dia = normalizeSpaces(fieldset.querySelector('legend.hist-legend')?.textContent || '');
     if (!dia) {
-      warnings.push('Um fieldset do historico nao possui legend.hist-legend identificavel.');
+      warnings.push('Um fieldset do histórico não possui legend.hist-legend identificável.');
       anomalyCount++;
     }
     let currentUser: string | null = null;
@@ -533,7 +559,7 @@ function parseHistoryStrictBuild(doc: Document): ParserBuild {
       if (!row.classList.contains('result')) {
         const userLink = row.querySelector('a#hlinkUsuario, a[href*="USUARIO_show"]');
         if (userLink) {
-          currentUser = normalizeSpaces(userLink.textContent || '').replace(/\*+$/, '');
+          currentUser = splitTrailingChars(normalizeSpaces(userLink.textContent || ''), '*')[0];
         }
         continue;
       }
@@ -541,7 +567,7 @@ function parseHistoryStrictBuild(doc: Document): ParserBuild {
       const hour = normalizeSpaces(row.querySelector('span[id="lblHora"]')?.textContent || '');
       const descriptionEl = row.querySelector('span[id="lblDescricao"]');
       if (!hour) {
-        warnings.push(`Evento do historico sem hora identificavel em ${dia || 'dia desconhecido'}.`);
+        warnings.push(`Evento do histórico sem hora identificável em ${dia || 'dia desconhecido'}.`);
         anomalyCount++;
       }
 
@@ -564,96 +590,9 @@ function parseHistoryStrictBuild(doc: Document): ParserBuild {
     }
   }
 
-  return {
-    events,
-    warnings,
-    anomalyCount,
-    parserKind: 'strict'
-  };
+  return { events, warnings, anomalyCount };
 }
 
 export function parseHistoryStrict(doc: Document, baseUrl: string = window.location.href): ParseHistoryResult {
   return finalizeParse(doc, parseHistoryStrictBuild(doc), baseUrl);
-}
-
-function parseHistoryLooseBuild(doc: Document): ParserBuild {
-  const events: RawEvent[] = [];
-  const warnings: string[] = ['HTML fora da estrutura hist-fieldset; parser tolerante ativado em modo de baixa confianca.'];
-  let anomalyCount = 1;
-
-  for (const fieldset of doc.querySelectorAll('fieldset')) {
-    const dia = normalizeSpaces(fieldset.querySelector('legend')?.textContent || '');
-    const text = String((fieldset as HTMLElement).innerText || fieldset.textContent || '');
-    const lines = text
-      .split(/\r?\n+/)
-      .map((line) => normalizeSpaces(line))
-      .filter(Boolean);
-
-    let currentUser: string | null = null;
-    let currentEvent: RawEvent | null = null;
-
-    for (const line of lines) {
-      if (dia && line === dia) continue;
-
-      const candidateUser = line.replace(/\*+$/, '');
-      if (
-        /^[a-zA-Z0-9._-]{3,}$/.test(candidateUser) &&
-        !/\s/.test(candidateUser) &&
-        !/solicita[cç][aã]o|retorn|aprov|catalog|revis/i.test(candidateUser)
-      ) {
-        if (currentEvent) {
-          events.push(currentEvent);
-          currentEvent = null;
-        }
-        currentUser = candidateUser;
-        continue;
-      }
-
-      const hourMatch = line.match(/^(\d{1,2}:\d{2}(?::\d{2})?)(?:\s*[-–]\s*|\s+)(.+)$/);
-      if (hourMatch?.[2]) {
-        if (currentEvent) events.push(currentEvent);
-        currentEvent = {
-          dia,
-          hora: hourMatch[1],
-          usuario: currentUser,
-          descricao: normalizeSpaces(hourMatch[2]),
-          descricaoHtml: '',
-          yellowComments: []
-        };
-      } else if (currentEvent) {
-        currentEvent.descricao = `${currentEvent.descricao} ${line}`.trim();
-      } else {
-        events.push({
-          dia,
-          hora: '',
-          usuario: currentUser,
-          descricao: line,
-          descricaoHtml: '',
-          yellowComments: []
-        });
-      }
-    }
-
-    if (currentEvent) events.push(currentEvent);
-  }
-
-  return {
-    events,
-    warnings,
-    anomalyCount,
-    parserKind: 'loose'
-  };
-}
-
-export function parseHistoryLoose(doc: Document, baseUrl: string = window.location.href): ParseHistoryResult {
-  return finalizeParse(doc, parseHistoryLooseBuild(doc), baseUrl);
-}
-
-export function parseHistory(doc: Document, baseUrl: string = window.location.href): ParseHistoryResult {
-  const strictBuild = parseHistoryStrictBuild(doc);
-  if (strictBuild.events.length > 0) {
-    return finalizeParse(doc, strictBuild, baseUrl);
-  }
-
-  return finalizeParse(doc, parseHistoryLooseBuild(doc), baseUrl);
 }

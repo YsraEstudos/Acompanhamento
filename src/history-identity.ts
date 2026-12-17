@@ -1,4 +1,4 @@
-import { normalizeSpaces } from './text';
+import { getSearchParamInsensitive } from './url-params';
 
 export interface HistoryIdentity {
   absoluteUrl: string;
@@ -14,17 +14,6 @@ export interface HistoryIdentity {
 export interface HistoryIdentityValidation {
   isValid: boolean;
   reasons: string[];
-}
-
-function getParamInsensitive(url: URL, name: string): string | null {
-  const expected = name.toLowerCase();
-  for (const [key, value] of url.searchParams.entries()) {
-    if (key.toLowerCase() !== expected) continue;
-    const normalized = normalizeSpaces(value);
-    return normalized || null;
-  }
-
-  return null;
 }
 
 function buildFingerprint(url: URL, source: string | null, id: string | null, somenteLeitura: string | null, k: string | null): string {
@@ -57,10 +46,10 @@ export function extractHistoryIdentityFromUrl(rawUrl: string | null | undefined,
       return null;
     }
 
-    const source = getParamInsensitive(absolute, 'source');
-    const id = getParamInsensitive(absolute, 'Id');
-    const somenteLeitura = getParamInsensitive(absolute, 'SomenteLeitura');
-    const k = getParamInsensitive(absolute, 'k');
+    const source = getSearchParamInsensitive(absolute, 'source');
+    const id = getSearchParamInsensitive(absolute, 'Id');
+    const somenteLeitura = getSearchParamInsensitive(absolute, 'SomenteLeitura');
+    const k = getSearchParamInsensitive(absolute, 'k');
 
     return {
       absoluteUrl: absolute.toString(),
@@ -104,12 +93,12 @@ export function validateHistoryIdentity(expected: HistoryIdentity | null, actual
   const reasons: string[] = [];
 
   if (!expected) {
-    reasons.push('O contexto atual nao expoe um link nativo confiavel para o acompanhamento.');
+    reasons.push('O contexto atual não expõe um link nativo confiável para o acompanhamento.');
     return { isValid: false, reasons };
   }
 
   if (!actual) {
-    reasons.push('A resposta do historico nao trouxe um form[action] validavel para conferenca.');
+    reasons.push('A resposta do histórico não trouxe um form[action] validável para conferência.');
     return { isValid: false, reasons };
   }
 
@@ -122,21 +111,21 @@ export function validateHistoryIdentity(expected: HistoryIdentity | null, actual
   }
 
   if (!actual.id) {
-    reasons.push('A resposta do historico nao informa o Id da SIN no form[action].');
+    reasons.push('A resposta do histórico não informa o Id da SIN no form[action].');
   } else if (!expected.id) {
-    reasons.push('O link nativo do acompanhamento nao informa o Id da SIN.');
+    reasons.push('O link nativo do acompanhamento não informa o Id da SIN.');
   } else if (expected.id !== actual.id) {
     reasons.push(`Id divergente: esperado ${expected.id}, recebido ${actual.id}.`);
   }
 
   if (expected.source && !actual.source) {
-    reasons.push(`A resposta do historico nao informa source=${expected.source}.`);
+    reasons.push(`A resposta do histórico não informa source=${expected.source}.`);
   } else if (expected.source && actual.source && expected.source.toLowerCase() !== actual.source.toLowerCase()) {
     reasons.push(`Source divergente: esperado ${expected.source}, recebido ${actual.source}.`);
   }
 
   if (expected.somenteLeitura && !actual.somenteLeitura) {
-    reasons.push(`A resposta do historico nao informa SomenteLeitura=${expected.somenteLeitura}.`);
+    reasons.push(`A resposta do histórico não informa SomenteLeitura=${expected.somenteLeitura}.`);
   } else if (
     expected.somenteLeitura
     && actual.somenteLeitura
@@ -146,13 +135,17 @@ export function validateHistoryIdentity(expected: HistoryIdentity | null, actual
   }
 
   if (expected.k && !actual.k) {
-    reasons.push('A resposta do historico perdeu o parametro de seguranca k.');
+    reasons.push('A resposta do histórico perdeu o parâmetro de segurança k.');
   } else if (expected.k && actual.k && expected.k !== actual.k) {
-    reasons.push('O parametro de seguranca k retornou diferente do link nativo.');
+    reasons.push('O parâmetro de segurança k retornou diferente do link nativo.');
   }
 
   return {
     isValid: reasons.length === 0,
     reasons
   };
+}
+
+export function getSafeHistoryUrl(rawUrl: string | null | undefined): string | null {
+  return extractHistoryIdentityFromUrl(rawUrl)?.absoluteUrl || null;
 }

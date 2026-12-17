@@ -1,28 +1,39 @@
 import { createHash } from 'node:crypto';
-import { mkdir, readFile, writeFile, copyFile } from 'node:fs/promises';
+import { copyFile, mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const VERSION_PATTERN = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
+import { getReleaseUrls, isValidReleaseVersion } from './release-config.mjs';
 
-export async function buildDistArtifacts({ distDir = path.resolve('dist') } = {}) {
+const PROJECT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+
+async function readIfPresent(target) {
+  try {
+    return await readFile(target);
+  } catch (error) {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  }
+}
+
+export async function buildDistArtifacts({ distDir = path.join(PROJECT_DIR, 'dist') } = {}) {
   const userscriptPath = path.join(distDir, 'sin-inline.user.js');
-  const userscriptSource = await readFile(userscriptPath, 'utf8');
   const userscriptBuffer = await readFile(userscriptPath);
+  const userscriptSource = userscriptBuffer.toString('utf8');
 
   const versionMatch = userscriptSource.match(/^\/\/ @version\s+(.+)$/m);
   if (!versionMatch?.[1]) {
-    throw new Error('Nao foi possivel identificar a versao do userscript em dist/sin-inline.user.js.');
+    throw new Error('Não foi possível identificar a versão do userscript em dist/sin-inline.user.js.');
   }
 
   const version = versionMatch[1].trim();
-  if (!VERSION_PATTERN.test(version) || path.basename(version) !== version) {
+  if (!isValidReleaseVersion(version)) {
     throw new Error(`userscript metadata has an unsafe @version: ${version}`);
   }
 
   const metaBlockMatch = userscriptSource.match(/\/\/ ==UserScript==[\s\S]*?\/\/ ==\/UserScript==/);
   if (!metaBlockMatch?.[0]) {
-    throw new Error('Nao foi possivel extrair o bloco de metadata do userscript.');
+    throw new Error('Não foi possível extrair o bloco de metadata do userscript.');
   }
 
   const sha256 = createHash('sha256').update(userscriptBuffer).digest('hex');
@@ -33,13 +44,17 @@ export async function buildDistArtifacts({ distDir = path.resolve('dist') } = {}
   const metaPath = path.join(distDir, 'sin-inline.meta.js');
   const latestManifest = `${JSON.stringify({
     version,
-    installUrl: 'https://ysraestudos.github.io/Acompanhamento/sin-inline.user.js',
-    updateUrl: 'https://ysraestudos.github.io/Acompanhamento/sin-inline.meta.js',
-    downloadUrl: `https://ysraestudos.github.io/Acompanhamento/releases/${version}/sin-inline.user.js`,
+    ...getReleaseUrls(version),
     sha256
   }, null, 2)}\n`;
   const checksumContents = `${sha256}  sin-inline.user.js\n`;
   const metaContents = `${metaBlockMatch[0]}\n`;
+
+  // A published version is immutable: rebuilding must not silently replace its script.
+  const existingRelease = await readIfPresent(releaseScriptPath);
+  if (existingRelease && !existingRelease.equals(userscriptBuffer)) {
+    throw new Error(`Release ${version} já existe com conteúdo diferente. Atualize a versão antes de gerar um novo build.`);
+  }
 
   await mkdir(releaseDir, { recursive: true });
   await copyFile(userscriptPath, releaseScriptPath);

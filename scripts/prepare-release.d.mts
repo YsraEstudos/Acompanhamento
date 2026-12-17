@@ -6,13 +6,12 @@ type ReleaseFileSystem = {
   rename: (oldPath: string, newPath: string) => Promise<void>;
   rm: (path: string, options?: { force?: boolean; recursive?: boolean }) => Promise<void>;
   lstat: (path: string) => Promise<{ isFile(): boolean; isDirectory(): boolean }>;
-  readdir: (path: string) => Promise<Array<string | { name: string }>>;
+  readdir: (path: string) => Promise<string[]>;
 };
 
 export declare function prepareRelease(input: {
   projectDir: string;
   fileSystem?: ReleaseFileSystem;
-  fs?: ReleaseFileSystem;
 }): Promise<{
   version: string;
   sha256: string;

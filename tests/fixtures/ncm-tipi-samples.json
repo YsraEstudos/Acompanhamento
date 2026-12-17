@@ -1,0 +1,230 @@
+{
+  "source": "TIPI 2022 - Receita Federal (descrições oficiais agregadas por nível hierárquico no formato concatenado do Klassmatt)",
+  "samples": [
+    {
+      "ncm": "01012100",
+      "raw": "Cavalos, asininos e muares, vivos. - Cavalos: - -- Reprodutores de raça pura",
+      "expected": [
+        "Cavalos, asininos e muares, vivos.",
+        "Cavalos:",
+        "Reprodutores de raça pura"
+      ]
+    },
+    {
+      "ncm": "01022911",
+      "raw": "Animais vivos da espécie bovina. - Bovinos domésticos: - -- Outros - --- Para reprodução - ---- Prenhes ou com cria ao pé",
+      "expected": [
+        "Animais vivos da espécie bovina.",
+        "Bovinos domésticos:",
+        "Outros",
+        "Para reprodução",
+        "Prenhes ou com cria ao pé"
+      ]
+    },
+    {
+      "ncm": "03028931",
+      "raw": "Peixes frescos ou refrigerados, exceto os filés (filetes) de peixes e outra carne de peixes da posição 03.04. - Outros peixes, exceto subprodutos comestíveis de peixes das subposições 0302.91 a 0302.99: - -- Outros - --- Curimatãs (Prochilodus spp.), tilápias (Tilapia spp., Sarotherodon spp., Danakilia spp.; seus híbridos), surubins (Pseudoplatystoma spp.), traíra (Hoplias malabaricus & H. cf. lacerdae), piaus (Leporinus spp.), tainhas (Mugil spp.), pirarucu (Arapaima gigas) e pescadas (Cynoscion spp.) - ---- Curimatãs (Prochilodus spp.)",
+      "expected": [
+        "Peixes frescos ou refrigerados, exceto os filés (filetes) de peixes e outra carne de peixes da posição 03.04.",
+        "Outros peixes, exceto subprodutos comestíveis de peixes das subposições 0302.91 a 0302.99:",
+        "Outros",
+        "Curimatãs (Prochilodus spp.), tilápias (Tilapia spp., Sarotherodon spp., Danakilia spp.; seus híbridos), surubins (Pseudoplatystoma spp.), traíra (Hoplias malabaricus & H. cf. lacerdae), piaus (Leporinus spp.), tainhas (Mugil spp.), pirarucu (Arapaima gigas) e pescadas (Cynoscion spp.)",
+        "Curimatãs (Prochilodus spp.)"
+      ]
+    },
+    {
+      "ncm": "09030090",
+      "raw": "Mate. - Outros",
+      "expected": [
+        "Mate.",
+        "Outros"
+      ]
+    },
+    {
+      "ncm": "11010010",
+      "raw": "Farinhas de trigo ou de mistura de trigo com centeio (méteil). - De trigo",
+      "expected": [
+        "Farinhas de trigo ou de mistura de trigo com centeio (méteil).",
+        "De trigo"
+      ]
+    },
+    {
+      "ncm": "22021000",
+      "raw": "Águas, incluindo as águas minerais e as águas gaseificadas, adicionadas de açúcar ou de outros edulcorantes ou aromatizadas e outras bebidas não alcoólicas, exceto sucos (sumos) de fruta ou de produtos hortícolas da posição 20.09. - Águas, incluindo as águas minerais e as águas gaseificadas, adicionadas de açúcar ou de outros edulcorantes ou aromatizadas",
+      "expected": [
+        "Águas, incluindo as águas minerais e as águas gaseificadas, adicionadas de açúcar ou de outros edulcorantes ou aromatizadas e outras bebidas não alcoólicas, exceto sucos (sumos) de fruta ou de produtos hortícolas da posição 20.09.",
+        "Águas, incluindo as águas minerais e as águas gaseificadas, adicionadas de açúcar ou de outros edulcorantes ou aromatizadas"
+      ]
+    },
+    {
+      "ncm": "22029900",
+      "raw": "Águas, incluindo as águas minerais e as águas gaseificadas, adicionadas de açúcar ou de outros edulcorantes ou aromatizadas e outras bebidas não alcoólicas, exceto sucos (sumos) de fruta ou de produtos hortícolas da posição 20.09. - Outras: - -- Outras",
+      "expected": [
+        "Águas, incluindo as águas minerais e as águas gaseificadas, adicionadas de açúcar ou de outros edulcorantes ou aromatizadas e outras bebidas não alcoólicas, exceto sucos (sumos) de fruta ou de produtos hortícolas da posição 20.09.",
+        "Outras:",
+        "Outras"
+      ]
+    },
+    {
+      "ncm": "28353110",
+      "raw": "Fosfinatos (hipofosfitos), fosfonatos (fosfitos) e fosfatos; polifosfatos de constituição química definida ou não. - Polifosfatos: - -- Trifosfato de sódio (tripolifosfato de sódio) - --- Grau alimentício, de acordo com o estabelecido pela Food and Agriculture Organization - Organização Mundial da Saúde (FAO - OMS) ou pelo Food Chemical Codex (FCC)",
+      "expected": [
+        "Fosfinatos (hipofosfitos), fosfonatos (fosfitos) e fosfatos; polifosfatos de constituição química definida ou não.",
+        "Polifosfatos:",
+        "Trifosfato de sódio (tripolifosfato de sódio)",
+        "Grau alimentício, de acordo com o estabelecido pela Food and Agriculture Organization - Organização Mundial da Saúde (FAO - OMS) ou pelo Food Chemical Codex (FCC)"
+      ]
+    },
+    {
+      "ncm": "30049099",
+      "raw": "Medicamentos (exceto os produtos das posições 30.02, 30.05 ou 30.06) constituídos por produtos misturados ou não misturados, preparados para fins terapêuticos ou profiláticos, apresentados em doses (incluindo os destinados a serem administrados por via percutânea) ou acondicionados para venda a retalho. - Outros - -- Outros - --- Outros",
+      "expected": [
+        "Medicamentos (exceto os produtos das posições 30.02, 30.05 ou 30.06) constituídos por produtos misturados ou não misturados, preparados para fins terapêuticos ou profiláticos, apresentados em doses (incluindo os destinados a serem administrados por via percutânea) ou acondicionados para venda a retalho.",
+        "Outros",
+        "Outros",
+        "Outros"
+      ]
+    },
+    {
+      "ncm": "38249988",
+      "raw": "Aglutinantes preparados para moldes ou para núcleos de fundição; produtos químicos e preparações das indústrias químicas ou das indústrias conexas (incluindo os constituídos por misturas de produtos naturais), não especificados nem compreendidos noutras posições. - Outros: - -- Outros - --- Produtos e preparações à base de compostos orgânicos, não especificados nem compreendidos noutras posições - ---- Misturas constituídas principalmente pelos compostos seguintes (grupos alquila de C1 a C3, exceto nos casos expressamente indicados): alquilfosfonofluoridatos de O-alquila (de até C10, incluindo cicloalquila); N,N-dialquilfosforoamidocianidatos de O-alquila (de até C10, incluindo cicloalquila); hidrogênio alquilfosfonotioatos de [S-2-(dialquilamino) etila], seus ésteres de O-alquila (de até C10, incluindo cicloalquila) ou seus sais alquilados ou protonados; difluoretos de alquilfosfonila; hidrogênio alquilfosfonitos de [O-2-(dialquilamino) etila], seus ésteres de O-alquila (de até C10, incluindo cicloalquila) ou seus sais alquilados ou protonados; dialogenetos de N,N-dialquilfosforoamídicos; N,N-dialquilfosforoamidatos de dialquila; N,N-dialquil-2-cloroetilaminas ou seus sais protonados; N,N-dialquil-2-aminoetanóis ou seus sais protonados; N,N dialquilaminoetano-2-tióis ou seus sais protonados; outras misturas constituídas principalmente por compostos que contenham um átomo de fósforo ligado a um grupo alquila (de C1 a C3) mas sem outros átomos de carbono",
+      "expected": [
+        "Aglutinantes preparados para moldes ou para núcleos de fundição; produtos químicos e preparações das indústrias químicas ou das indústrias conexas (incluindo os constituídos por misturas de produtos naturais), não especificados nem compreendidos noutras posições.",
+        "Outros:",
+        "Outros",
+        "Produtos e preparações à base de compostos orgânicos, não especificados nem compreendidos noutras posições",
+        "Misturas constituídas principalmente pelos compostos seguintes (grupos alquila de C1 a C3, exceto nos casos expressamente indicados): alquilfosfonofluoridatos de O-alquila (de até C10, incluindo cicloalquila); N,N-dialquilfosforoamidocianidatos de O-alquila (de até C10, incluindo cicloalquila); hidrogênio alquilfosfonotioatos de [S-2-(dialquilamino) etila], seus ésteres de O-alquila (de até C10, incluindo cicloalquila) ou seus sais alquilados ou protonados; difluoretos de alquilfosfonila; hidrogênio alquilfosfonitos de [O-2-(dialquilamino) etila], seus ésteres de O-alquila (de até C10, incluindo cicloalquila) ou seus sais alquilados ou protonados; dialogenetos de N,N-dialquilfosforoamídicos; N,N-dialquilfosforoamidatos de dialquila; N,N-dialquil-2-cloroetilaminas ou seus sais protonados; N,N-dialquil-2-aminoetanóis ou seus sais protonados; N,N dialquilaminoetano-2-tióis ou seus sais protonados; outras misturas constituídas principalmente por compostos que contenham um átomo de fósforo ligado a um grupo alquila (de C1 a C3) mas sem outros átomos de carbono"
+      ]
+    },
+    {
+      "ncm": "39019050",
+      "raw": "Polímeros de etileno, em formas primárias. - Outros - -- Copolímeros de etileno - ácido metacrílico, com um conteúdo de etileno igual ou superior a 60 %, em peso",
+      "expected": [
+        "Polímeros de etileno, em formas primárias.",
+        "Outros",
+        "Copolímeros de etileno - ácido metacrílico, com um conteúdo de etileno igual ou superior a 60 %, em peso"
+      ]
+    },
+    {
+      "ncm": "48102210",
+      "raw": "Papel e cartão do tipo utilizado para escrita, impressão ou outras finalidades gráficas, em que mais de 10 %, em peso, do conteúdo total de fibras seja constituído por fibras obtidas por processo mecânico ou químico-mecânico: - Papel cuchê leve (L.W.C. - lightweight coated) - -- Em tiras ou rolos de largura não superior a 15 cm ou em folhas em que nenhum lado exceda 360 mm, quando não dobradas",
+      "expected": [
+        "Papel e cartão do tipo utilizado para escrita, impressão ou outras finalidades gráficas, em que mais de 10 %, em peso, do conteúdo total de fibras seja constituído por fibras obtidas por processo mecânico ou químico-mecânico:",
+        "Papel cuchê leve (L.W.C. - lightweight coated)",
+        "Em tiras ou rolos de largura não superior a 15 cm ou em folhas em que nenhum lado exceda 360 mm, quando não dobradas"
+      ]
+    },
+    {
+      "ncm": "73182200",
+      "raw": "Parafusos, pinos ou pernos, roscados, porcas, tira-fundos, ganchos roscados, rebites, chavetas, contrapinos ou troços, arruelas (anilhas) (incluindo as de pressão) e artigos semelhantes, de ferro fundido, ferro ou aço. - Artigos não roscados: - -- Outras arruelas (anilhas)",
+      "expected": [
+        "Parafusos, pinos ou pernos, roscados, porcas, tira-fundos, ganchos roscados, rebites, chavetas, contrapinos ou troços, arruelas (anilhas) (incluindo as de pressão) e artigos semelhantes, de ferro fundido, ferro ou aço.",
+        "Artigos não roscados:",
+        "Outras arruelas (anilhas)"
+      ]
+    },
+    {
+      "ncm": "84713012",
+      "raw": "Máquinas automáticas para processamento de dados e suas unidades; leitores magnéticos ou ópticos, máquinas para registrar dados em suporte sob forma codificada, e máquinas para processamento desses dados, não especificadas nem compreendidas noutras posições. - Máquinas automáticas para processamento de dados, portáteis, de peso não superior a 10 kg, que contenham pelo menos uma unidade central de processamento, um teclado e uma tela (ecrã*) - -- Capazes de funcionar sem fonte externa de energia - --- De peso inferior a 3,5 kg, com tela de área superior a 140 cm2, mas inferior a 560 cm2",
+      "expected": [
+        "Máquinas automáticas para processamento de dados e suas unidades; leitores magnéticos ou ópticos, máquinas para registrar dados em suporte sob forma codificada, e máquinas para processamento desses dados, não especificadas nem compreendidas noutras posições.",
+        "Máquinas automáticas para processamento de dados, portáteis, de peso não superior a 10 kg, que contenham pelo menos uma unidade central de processamento, um teclado e uma tela (ecrã*)",
+        "Capazes de funcionar sem fonte externa de energia",
+        "De peso inferior a 3,5 kg, com tela de área superior a 140 cm2, mas inferior a 560 cm2"
+      ]
+    },
+    {
+      "ncm": "84717040",
+      "raw": "Máquinas automáticas para processamento de dados e suas unidades; leitores magnéticos ou ópticos, máquinas para registrar dados em suporte sob forma codificada, e máquinas para processamento desses dados, não especificadas nem compreendidas noutras posições. - Unidades de memória - -- De estado sólido (SSD - Solid-State Drive)",
+      "expected": [
+        "Máquinas automáticas para processamento de dados e suas unidades; leitores magnéticos ou ópticos, máquinas para registrar dados em suporte sob forma codificada, e máquinas para processamento desses dados, não especificadas nem compreendidas noutras posições.",
+        "Unidades de memória",
+        "De estado sólido (SSD - Solid-State Drive)"
+      ]
+    },
+    {
+      "ncm": "85171300",
+      "raw": "Aparelhos telefônicos, incluindo os telefones inteligentes (smartphones) e outros telefones para redes celulares ou para outras redes sem fio; outros aparelhos para a transmissão ou recepção de voz, imagens ou outros dados, incluindo os aparelhos para comunicação em redes por fio ou redes sem fio (tal como uma rede local (LAN) ou uma rede de área estendida (longa distância) (WAN)), exceto os aparelhos das posições 84.43, 85.25, 85.27 ou 85.28. - Aparelhos telefônicos, incluindo os telefones inteligentes (smartphones) e outros telefones para redes celulares ou para outras redes sem fio: - -- Telefones inteligentes (smartphones)",
+      "expected": [
+        "Aparelhos telefônicos, incluindo os telefones inteligentes (smartphones) e outros telefones para redes celulares ou para outras redes sem fio; outros aparelhos para a transmissão ou recepção de voz, imagens ou outros dados, incluindo os aparelhos para comunicação em redes por fio ou redes sem fio (tal como uma rede local (LAN) ou uma rede de área estendida (longa distância) (WAN)), exceto os aparelhos das posições 84.43, 85.25, 85.27 ou 85.28.",
+        "Aparelhos telefônicos, incluindo os telefones inteligentes (smartphones) e outros telefones para redes celulares ou para outras redes sem fio:",
+        "Telefones inteligentes (smartphones)"
+      ]
+    },
+    {
+      "ncm": "85423120",
+      "raw": "Circuitos integrados eletrônicos. - Circuitos integrados eletrônicos: - -- Processadores e controladores, mesmo combinados com memórias, conversores, circuitos lógicos, amplificadores, circuitos temporizadores e de sincronização, ou outros circuitos - --- Montados, próprios para montagem em superfície (SMD - Surface Mounted Device)",
+      "expected": [
+        "Circuitos integrados eletrônicos.",
+        "Circuitos integrados eletrônicos:",
+        "Processadores e controladores, mesmo combinados com memórias, conversores, circuitos lógicos, amplificadores, circuitos temporizadores e de sincronização, ou outros circuitos",
+        "Montados, próprios para montagem em superfície (SMD - Surface Mounted Device)"
+      ]
+    },
+    {
+      "ncm": "90189096",
+      "raw": "Instrumentos e aparelhos para medicina, cirurgia, odontologia e veterinária, incluindo os aparelhos para cintilografia e outros aparelhos eletromédicos, bem como os aparelhos para testes visuais. - Outros instrumentos e aparelhos - -- Outros - --- Desfibriladores externos que operem unicamente em modo automático (AED - Automatic External Defibrillator)",
+      "expected": [
+        "Instrumentos e aparelhos para medicina, cirurgia, odontologia e veterinária, incluindo os aparelhos para cintilografia e outros aparelhos eletromédicos, bem como os aparelhos para testes visuais.",
+        "Outros instrumentos e aparelhos",
+        "Outros",
+        "Desfibriladores externos que operem unicamente em modo automático (AED - Automatic External Defibrillator)"
+      ]
+    },
+    {
+      "ncm": "94036000",
+      "raw": "Outros móveis e suas partes. - Outros móveis de madeira",
+      "expected": [
+        "Outros móveis e suas partes.",
+        "Outros móveis de madeira"
+      ]
+    },
+    {
+      "ncm": "96089981",
+      "raw": "Canetas esferográficas; canetas e marcadores, com ponta de feltro ou com outras pontas porosas; canetas-tinteiro (canetas de tinta permanente*) e outras canetas; estiletes para duplicadores; lapiseiras; canetas porta-penas, porta-lápis e artigos semelhantes; suas partes (incluindo as tampas e prendedores), exceto os artigos da posição 96.09. - Outros: - -- Outros - --- Partes - ---- Pontas porosas para os artigos da subposição 9608.20",
+      "expected": [
+        "Canetas esferográficas; canetas e marcadores, com ponta de feltro ou com outras pontas porosas; canetas-tinteiro (canetas de tinta permanente*) e outras canetas; estiletes para duplicadores; lapiseiras; canetas porta-penas, porta-lápis e artigos semelhantes; suas partes (incluindo as tampas e prendedores), exceto os artigos da posição 96.09.",
+        "Outros:",
+        "Outros",
+        "Partes",
+        "Pontas porosas para os artigos da subposição 9608.20"
+      ]
+    },
+    {
+      "ncm": "61091000",
+      "raw": "Camisetas (T-shirts), camisetas interiores (camisolas interiores*), e artigos semelhantes, de malha. - De algodão",
+      "expected": [
+        "Camisetas (T-shirts), camisetas interiores (camisolas interiores*), e artigos semelhantes, de malha.",
+        "De algodão"
+      ]
+    },
+    {
+      "ncm": "87032310",
+      "raw": "Automóveis de passageiros e outros veículos automóveis principalmente concebidos para transporte de pessoas (exceto os da posição 87.02), incluindo os veículos de uso misto (station wagons) e os automóveis de corrida. - Outros veículos, unicamente com motor de pistão de ignição por centelha (faísca): - -- De cilindrada superior a 1.500 cm3, mas não superior a 3.000 cm3 - --- Com capacidade de transporte de pessoas sentadas inferior ou igual a seis, incluindo o motorista",
+      "expected": [
+        "Automóveis de passageiros e outros veículos automóveis principalmente concebidos para transporte de pessoas (exceto os da posição 87.02), incluindo os veículos de uso misto (station wagons) e os automóveis de corrida.",
+        "Outros veículos, unicamente com motor de pistão de ignição por centelha (faísca):",
+        "De cilindrada superior a 1.500 cm3, mas não superior a 3.000 cm3",
+        "Com capacidade de transporte de pessoas sentadas inferior ou igual a seis, incluindo o motorista"
+      ]
+    },
+    {
+      "ncm": "33059000",
+      "raw": "Preparações capilares. - Outras",
+      "expected": [
+        "Preparações capilares.",
+        "Outras"
+      ]
+    },
+    {
+      "ncm": "84818099",
+      "raw": "Torneiras, válvulas (incluindo as redutoras de pressão e as termostáticas) e dispositivos semelhantes, para canalizações, caldeiras, reservatórios, cubas e outros recipientes. - Outros dispositivos - -- Outros - --- Outros",
+      "expected": [
+        "Torneiras, válvulas (incluindo as redutoras de pressão e as termostáticas) e dispositivos semelhantes, para canalizações, caldeiras, reservatórios, cubas e outros recipientes.",
+        "Outros dispositivos",
+        "Outros",
+        "Outros"
+      ]
+    }
+  ]
+}

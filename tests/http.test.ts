@@ -20,6 +20,16 @@ describe('HTTP text decoding', () => {
     expect(decoded).toContain('Solicitação enviada para APROVAÇÃO');
     expect(decoded).not.toContain('SolicitaÃ§Ã£o');
   });
+
+  it('falls back to a decodable charset when the declared label is unknown', () => {
+    const buffer = Buffer.from('Ação', 'latin1');
+    const decoded = decodeHttpText(
+      buffer.buffer.slice(buffer.byteOffset, buffer.byteOffset + buffer.byteLength),
+      'text/html; charset=x-unknown'
+    );
+
+    expect(decoded).toBe('Ação');
+  });
 });
 
 describe('fetchHtml security checks', () => {

@@ -60,6 +60,16 @@ describe('sidebar settings', () => {
     expect(loadSettings()).toEqual({ alwaysOpen: false, timelineMode: 'yellow-only' });
   });
 
+  it.each([undefined, 'invalid', null])('uses the declared default for an absent or invalid v2 mode: %s', (mode) => {
+    localStorage.setItem(SETTINGS_KEY, JSON.stringify({ alwaysOpen: true, timelineMode: mode }));
+    expect(loadSettings()).toEqual({ alwaysOpen: true, timelineMode: 'yellow-only' });
+  });
+
+  it('preserves all mode when migrating a legacy record without the mode field', () => {
+    localStorage.setItem('km_sin_sidebar_settings_v1', JSON.stringify({ alwaysOpen: true }));
+    expect(loadSettings()).toEqual({ alwaysOpen: false, timelineMode: 'all' });
+  });
+
   it('keeps saved preferences untouched', () => {
     localStorage.setItem(SETTINGS_KEY, JSON.stringify({ alwaysOpen: false, timelineMode: 'all' }));
     expect(loadSettings()).toEqual({ alwaysOpen: false, timelineMode: 'all' });
@@ -88,8 +98,8 @@ describe('sidebar settings', () => {
   });
 
   it('exposes separate labels for the menu and the inline panel toggle', () => {
-    expect(getAlwaysOpenMenuLabel(true)).toBe('Desativar acompanhamento sempre visivel');
-    expect(getAlwaysOpenMenuLabel(false)).toBe('Ativar acompanhamento sempre visivel');
+    expect(getAlwaysOpenMenuLabel(true)).toBe('Desativar acompanhamento sempre visível');
+    expect(getAlwaysOpenMenuLabel(false)).toBe('Ativar acompanhamento sempre visível');
     expect(getInlinePanelToggleLabel(true)).toBe('Ocultar painel');
     expect(getInlinePanelToggleLabel(false)).toBe('Mostrar painel');
   });

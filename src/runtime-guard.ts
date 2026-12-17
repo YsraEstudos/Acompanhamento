@@ -1,9 +1,12 @@
+import { PAGE_SELECTORS } from './page-selectors';
+
 const SUPPORTED_ITEM_PATHS = [
   /\/SIN_Item_Edita\.aspx$/i,
   /\/ITEM_Edita\.aspx$/i
 ];
 
-const CONTEXT_HINT_SELECTOR = '#UpdatePanel1, .kl-view, #DV_Resumo_sin, #hlkObs, #hButAcompanhamentoSIN';
+const CONTEXT_HINT_SELECTOR = [PAGE_SELECTORS.updatePanel, PAGE_SELECTORS.view,
+  PAGE_SELECTORS.summary, PAGE_SELECTORS.historyLinks].join(', ');
 
 export function isSupportedItemPath(pathname: string): boolean {
   return SUPPORTED_ITEM_PATHS.some((pattern) => pattern.test(String(pathname || '')));

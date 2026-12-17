@@ -7,12 +7,19 @@ import {
 import {
   extractHistoryIdentityFromHref,
   extractHistoryUrlFromHref,
-  resolvePageContext
+  resolvePageContext,
+  resolveQuickPageContext
 } from '../src/url';
 
 const fixturesDir = path.resolve(process.cwd(), 'tests', 'fixtures');
 
 describe('history URL helpers', () => {
+  it('retains quick hints while masking an inconsistent full history URL', () => {
+    document.body.innerHTML = fs.readFileSync(path.join(fixturesDir, 'item.html'), 'utf8');
+    document.querySelector('#Label_infoSIN')!.textContent = 'SIN: 999999';
+    expect(resolveQuickPageContext().historyUrl).toContain('Id=209355');
+    expect(resolvePageContext()).toMatchObject({ isStable: false, historyUrl: null });
+  });
   beforeEach(() => {
     localStorage.clear();
     document.body.innerHTML = '';
@@ -93,7 +100,7 @@ describe('history URL helpers', () => {
     expect(context.historyUrl).toBeNull();
   });
 
-  it('does not trust the browser URL as a Historico fallback', () => {
+  it('does not trust the browser URL as a Histórico fallback', () => {
     window.history.replaceState({}, '', 'https://demo.klassmatt.com.br/SIN_Item_Edita.aspx?IdSIN=887766');
     document.body.innerHTML = `
       <div id="UpdatePanel1">
@@ -139,7 +146,7 @@ describe('history URL helpers', () => {
     expect(extractHistoryIdentityFromHref(href)?.k).toBe('75423vt11qxrtyxxcokhwmo5v3l2_1620');
   });
 
-  it('rejects cross-origin Historico identities', () => {
+  it('rejects cross-origin Histórico identities', () => {
     const href = "javascript:{OpenWindowsWHR('https://attacker.example/Historico.aspx?source=SIN&Id=84429&SomenteLeitura=1', 680, 500, 1)}";
 
     expect(extractHistoryUrlFromHref(href)).toBe(

@@ -202,6 +202,54 @@ describe('release preparation', () => {
     await expect(fs.access(lockPath)).rejects.toThrow();
   });
 
+  it('takes over a lock left behind by a process that no longer exists', async () => {
+    const { rootDir } = await createFixture();
+    const lockPath = path.join(rootDir, '.release-preparation.lock');
+    await fs.mkdir(lockPath);
+    await fs.writeFile(path.join(lockPath, 'owner.json'), JSON.stringify({ pid: 2147483640, createdAt: Date.now() }));
+
+    await expect(prepareRelease({ projectDir: rootDir })).resolves.toMatchObject({ version: VERSION, changed: true });
+    await expect(fs.access(lockPath)).rejects.toThrow();
+  });
+
+  it('keeps a lock whose owner is still running', async () => {
+    const { rootDir } = await createFixture();
+    const lockPath = path.join(rootDir, '.release-preparation.lock');
+    await fs.mkdir(lockPath);
+    await fs.writeFile(path.join(lockPath, 'owner.json'), JSON.stringify({ pid: process.pid, createdAt: Date.now() }));
+
+    await expect(prepareRelease({ projectDir: rootDir })).rejects.toThrow(/already in progress/);
+    await expect(fs.access(lockPath)).resolves.toBeUndefined();
+  });
+
+  it('refuses to replace a published release with different content', async () => {
+    const rootDir = await fs.mkdtemp(path.join(os.tmpdir(), 'km-postbuild-'));
+    tempDirs.push(rootDir);
+    const distDir = path.join(rootDir, 'dist');
+    const releaseDir = path.join(distDir, 'releases', VERSION);
+    const published = `${USERSCRIPT}// published\n`;
+    await fs.mkdir(releaseDir, { recursive: true });
+    await fs.writeFile(path.join(distDir, 'sin-inline.user.js'), USERSCRIPT);
+    await fs.writeFile(path.join(releaseDir, 'sin-inline.user.js'), published);
+
+    await expect(buildDistArtifacts({ distDir })).rejects.toThrow(/já existe com conteúdo diferente/);
+    await expect(fs.readFile(path.join(releaseDir, 'sin-inline.user.js'), 'utf8')).resolves.toBe(published);
+    await expect(fs.access(path.join(distDir, 'latest.json'))).rejects.toThrow();
+  });
+
+  it('rebuilds an identical published release', async () => {
+    const rootDir = await fs.mkdtemp(path.join(os.tmpdir(), 'km-postbuild-'));
+    tempDirs.push(rootDir);
+    const distDir = path.join(rootDir, 'dist');
+    const releaseDir = path.join(distDir, 'releases', VERSION);
+    await fs.mkdir(releaseDir, { recursive: true });
+    await fs.writeFile(path.join(distDir, 'sin-inline.user.js'), USERSCRIPT);
+    await fs.writeFile(path.join(releaseDir, 'sin-inline.user.js'), USERSCRIPT);
+
+    await expect(buildDistArtifacts({ distDir })).resolves.toBeUndefined();
+    await expect(fs.access(path.join(distDir, 'latest.json'))).resolves.toBeUndefined();
+  });
+
   it('validates an unsafe version before postbuild creates any release paths', async () => {
     const rootDir = await fs.mkdtemp(path.join(os.tmpdir(), 'km-postbuild-'));
     tempDirs.push(rootDir);

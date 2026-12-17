@@ -1,8 +1,22 @@
 import { PageLifecycle } from '../src/page-lifecycle';
 import { saveSettings, SETTINGS_KEY } from '../src/state';
 import { UnspscQuickFillApp } from '../src/unspsc-quick-fill';
+import { ensureShell } from '../src/ui';
 
 describe('PageLifecycle', () => {
+  it('detects native context changes inside the mounted shell', async () => {
+    const changed = vi.fn();
+    const lifecycle = new PageLifecycle({ hookAspNet: false, onContextChange: changed, onSettingsChange: vi.fn() });
+    try {
+      lifecycle.start();
+      ensureShell(document.querySelector<HTMLElement>('.kl-view')!);
+      await vi.advanceTimersByTimeAsync(100);
+      document.querySelector('#txtNumero')!.setAttribute('value', '456');
+      await vi.advanceTimersByTimeAsync(100);
+      expect(changed).toHaveBeenCalledOnce();
+      expect(changed.mock.calls[0][0].itemId).toBe('456');
+    } finally { lifecycle.destroy(); }
+  });
   beforeEach(() => {
     vi.useFakeTimers();
     document.body.innerHTML = '<div id="UpdatePanel1"><div class="kl-view"><input id="txtNumero" value="123"></div></div>';
@@ -38,7 +52,7 @@ describe('PageLifecycle', () => {
     const lifecycle = new PageLifecycle({ hookAspNet: false, onContextChange, onSettingsChange: vi.fn() });
     try {
       lifecycle.start();
-      document.querySelector('.kl-view')!.insertAdjacentHTML('beforeend', '<div class="km-sin-layout">UI</div>');
+      document.querySelector('.kl-view')!.insertAdjacentHTML('beforeend', '<aside class="km-sin-aside">UI</aside>');
       await vi.advanceTimersByTimeAsync(100);
       expect(onContextChange).not.toHaveBeenCalled();
       document.querySelector('#txtNumero')!.setAttribute('value', '456');

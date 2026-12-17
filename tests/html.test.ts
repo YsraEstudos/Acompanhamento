@@ -1,5 +1,12 @@
 import { sanitizeInlineHtml, sanitizeSnapshotHtml } from '../src/html';
 
+it('discards script and style subtrees rather than exposing their source as text', () => {
+  const sanitized = sanitizeSnapshotHtml('<p>ok</p><script>window.SECRET_SCRIPT=1</script><style>.SECRET_STYLE{color:red}</style><noscript>SECRET_NOSCRIPT</noscript><object>SECRET_OBJECT</object><textarea>Observação útil</textarea><select><option>Opção útil</option></select>');
+  expect(sanitized).not.toContain('SECRET_');
+  expect(sanitized).toContain('Observação útil');
+  expect(sanitized).toContain('Opção útil');
+});
+
 describe('HTML hardening helpers', () => {
   const historyUrl = 'https://demo.klassmatt.com.br/Historico.aspx?source=SIN&Id=209355&SomenteLeitura=1';
 
